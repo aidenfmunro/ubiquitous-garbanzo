@@ -4,7 +4,7 @@
 Алгоритмы и стратегии подключаются исходным кодом с пересборкой проекта.
 
 Реализованы CPU-исполнители для MD5, SHA-256, Argon2id и PBKDF2-HMAC-SHA256, CUDA-исполнитель
-с MD5 и SHA-256, отдельный CUDA-бенчмарк Argon2id, потоковая словарная стратегия,
+с MD5, SHA-256 и Argon2id, потоковая словарная стратегия,
 автоматическая загрузка SecLists и общий CLI. MD5 и SHA-256 здесь — учебные
 алгоритмы для эксперимента, а не способ хранения реальных паролей.
 
@@ -54,7 +54,7 @@ cmake --build build-cuda --parallel
 ctest --test-dir build-cuda --output-on-failure
 ```
 
-Опция добавляет CUDA-исполнитель для MD5 и SHA-256 и бенчмарк Argon2id.
+Опция добавляет CUDA-исполнитель для MD5, SHA-256 и Argon2id.
 Без Toolkit конфигурация с этой опцией завершается ошибкой. CUDA-тесты требуют GPU;
 при отсутствии устройства или драйвера аппаратные сценарии помечаются `Skipped`.
 Регистрация, справка и проверка параметров не требуют инициализации GPU.
@@ -179,26 +179,63 @@ printf 'another-fixture\nbench-fixture\n' > build/fixture.txt
 проверяет остановку перед каждым кандидатом (`poll_interval = 1`), но уже
 запущенное вычисление не прерывается. CUDA-сочетание не зарегистрировано.
 
-## Бенчмарк Argon2id на CUDA
+## Запуск Argon2id на CUDA
 
-`argon2id_cuda_bench` хеширует встроенный тестовый вход с фиксированной солью
-и сверяет 32-байтные результаты CUDA и `libargon2`. Заполнение матрицы памяти и
-объединение последних блоков линий выполняются на GPU. Начальные блоки и финальный хеш BLAKE2b
-вычисляются на CPU. `cuda_ns` включает инициализацию CUDA, выделение памяти,
-передачи и работу обеих частей вычисления.
+Argon2id использует тот же `CudaExecutor`, потоковый словарь и CLI, что MD5
+и SHA-256. Цель готовится через `libargon2` до замера; соль, параметры и PHC-строка
+совпадают с CPU-backend. На GPU выполняются все стадии проверки кандидатов:
+начальный BLAKE2b, генерация начальных блоков, заполнение матриц, объединение
+последних блоков линий, финальный BLAKE2b и сравнение с целью.
 
 ```bash
-cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DPWBENCH_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
-cmake --build build-cuda --target argon2id_cuda_bench argon2id_cuda_test --parallel
-./build-cuda/src/argon2id/argon2id_cuda_bench --memory-kib 65536 --iterations 3 --lanes 1
-./build-cuda/tests/argon2id_cuda_test
+printf 'another-fixture\nbench-fixture\n' > build-cuda/fixture.txt
+./build-cuda/src/app/pwbench \
+  --algorithm argon2id --strategy wordlist --backend cuda --password bench-fixture \
+  --wordlist build-cuda/fixture.txt --memory-kib 65536 --iterations 3 --lanes 1 \
+  --workspace-mib 1024
 ```
 
-Архитектура `120` соответствует RTX 5070. `--device` выбирает индекс GPU
-и по умолчанию равен `0`. При совпадении программа печатает `match=true`,
-`cpu_ns` и `cuda_ns` и возвращает код `0`. Расхождение возвращает код `1`,
-ошибка запуска или параметров — `2`.
+`--memory-kib`, `--iterations` и `--lanes` имеют те же значения по умолчанию,
+что на CPU: 65 536 КиБ **на один хеш**, 3 прохода и 1 линия. CUDA-параметры
+`--device`, `--batch-size` и `--batch-bytes` работают как для остальных алгоритмов.
+Дополнительный параметр `--workspace-mib` доступен только для Argon2id CUDA:
+положительный бюджет рабочей памяти одной сессии в МиБ, по умолчанию **1024 МиБ**.
+Он не меняет стоимость или результат хеша.
+
+Бюджет ограничивает сумму запрошенных размеров трёх device-буферов сессии:
+матриц всех кандидатов, 64-байтных начальных хешей и 4-байтного флага проверки длин.
+Реальный размер матрицы в КиБ — `4 × p × floor(m / (4 × p))`, как в Argon2id;
+в начальный хеш входит исходный `m`, а не округлённое значение. Ёмкость сессии:
+
+```text
+matrix_bytes = 1024 × 4 × p × floor(m / (4 × p))
+capacity = min(batch_size,
+               floor((workspace_bytes - 4) / (matrix_bytes + 64)),
+               floor(max_grid_x / p))
+```
+
+При стандартных параметрах ёмкость равна **15 кандидатам**, а не 65 536.
+Исполнитель уменьшает батчи по `max_batch_size()`, не меняя общие defaults MD5
+и SHA-256. Невмещающийся даже один кандидат приводит к ошибке, без уменьшения `m`
+или перехода на CPU. Ошибка `cudaMalloc` также завершает запуск без повторов.
+Матрицы и вспомогательные буферы выделяются на ёмкость сессии один раз и
+используются повторно между батчами. Одновременные `run()` имеют отдельные бюджеты
+и буферы, а не делят один общий гигабайт.
+
+Входные байты, смещения, запись совпадения, память CUDA runtime и накладные расходы
+аллокатора в `workspace-mib` не входят: это **не полный лимит VRAM процесса**.
+Пустые, бинарные и многоблочные кандидаты поддерживаются. Длина одного пароля
+ограничена `UINT32_MAX`, как в Argon2. Перед хешированием ядро проверяет длины;
+сессия копирует на host только флаг ошибки и синхронизирует переданный stream.
+Недопустимая длина отклоняет батч без усечения, засчитывания проверок или
+необратимой device-ошибки. После проверки сессия ставит ядра хеширования и
+сравнения в тот же stream; финальное ожидание и получение индекса выполняет
+общий исполнитель. Время включает проверку длин и её синхронизацию.
+
+`Argon2idCuda` не создаёт собственного CUDA-контекста или stream. Для заполнения
+матрицы используется блок из 32 потоков на пару «кандидат, линия»; отдельные
+запуски ядер синхронизируют срезы между линиями. При нескольких совпадениях
+`atomicMin` возвращает наименьший индекс в полностью обработанном батче.
 
 ## Словарь
 
@@ -237,7 +274,8 @@ CLI понимает общие флаги `--algorithm`, `--strategy`, `--backe
 произвольный, каждый флаг можно передать только один раз.
 
 `--wordlist` и его стандартный путь объявляет `WordlistModule`; `--memory-kib`,
-`--iterations`, `--lanes` — `Argon2idModule`; `--threads` — CPU-связывание;
+`--iterations`, `--lanes` — `Argon2idModule`; `--workspace-mib` —
+`Argon2idCudaModule`; `--threads` — CPU-связывание;
 `--device`, `--batch-size`, `--batch-bytes` — CUDA-связывание.
 Справка строится из тех же `OptionSpec`, которые используются при проверке
 параметров и показывает зарегистрированные сочетания. Аргументы чужого алгоритма
@@ -293,7 +331,7 @@ include/pwbench/
   algorithms/sha256.impl.hpp CPU-интерфейс SHA-256
   algorithms/sha256.impl.cuh CUDA-интерфейс SHA-256
   algorithms/argon2id.impl.hpp CPU-интерфейс Argon2id
-  algorithms/argon2id.impl.cuh CUDA-интерфейс Argon2id для одного входа
+  algorithms/argon2id.impl.cuh CUDA-интерфейс Argon2id и его сессии
   algorithms/pbkdf2_sha256.impl.hpp CPU-интерфейс PBKDF2-HMAC-SHA256
   detail/
     cpu_run_state.hpp состояние одного CPU-запуска
@@ -318,8 +356,7 @@ src/
   sha256/sha256.impl.cu device-реализация SHA-256 и запуск ядра
   cuda/              общие CUDA-ресурсы, упаковка и параметры backend
   argon2id/argon2id.impl.cpp адаптер к libargon2
-  argon2id/argon2id.impl.cu CUDA-реализация Argon2id для одного входа
-  argon2id/cuda_bench.cpp отдельный CPU/CUDA-бенчмарк Argon2id
+  argon2id/argon2id.impl.cu батчевый Argon2id, GPU BLAKE2b и рабочая память сессии
   pbkdf2_sha256/pbkdf2_sha256.impl.cpp адаптер к OpenSSL Crypto
 tests/
   CMakeLists.txt     сборка и регистрация тестов
@@ -671,6 +708,8 @@ compute-sanitizer --tool racecheck --error-exitcode 99 \
   ./build-cuda/tests/md5_cuda_test
 compute-sanitizer --tool memcheck --leak-check full --error-exitcode 99 \
   ./build-cuda/tests/sha256_cuda_test
+compute-sanitizer --tool memcheck --leak-check full --error-exitcode 99 \
+  ./build-cuda/tests/argon2id_cuda_test
 compute-sanitizer --tool synccheck --error-exitcode 99 \
   ./build-cuda/tests/cuda_modules_test
 ```

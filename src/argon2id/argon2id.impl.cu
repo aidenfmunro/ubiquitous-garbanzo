@@ -1,12 +1,8 @@
 #include "pwbench/algorithms/argon2id.impl.cuh"
-#include "pwbench/cuda/runtime.hpp"
 
 #include <algorithm>
-#include <array>
-#include <bit>
 #include <limits>
 #include <stdexcept>
-#include <vector>
 
 namespace pwbench {
 namespace {
@@ -17,6 +13,7 @@ constexpr unsigned slices = 4;
 constexpr unsigned threads_per_lane = 32;
 constexpr unsigned argon2id_type = 2;
 constexpr unsigned argon2_version = 0x13;
+constexpr unsigned prehash_bytes = 64;
 
 struct Block {
     Word words[words_per_block];
@@ -24,71 +21,119 @@ struct Block {
 
 static_assert(sizeof(Block) == 1024);
 
-constexpr Word blake2b_iv[]{
-    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+struct DeviceTarget {
+    Byte salt[16];
+    Byte digest[32];
+    Argon2idParameters costs;
 };
 
-constexpr unsigned blake2b_schedule[10][16]{
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-    {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
-    {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
-    {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
-    {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
-    {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
-    {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
-    {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
-    {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
-    {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
-};
+__device__ Word rotate_right(Word value, unsigned bits) {
+    return (value >> bits) | (value << (64 - bits));
+}
 
 template <class Integer>
-void store_le(Byte* destination, Integer value) {
+__device__ void store_le(Byte* destination, Integer value) {
     for (unsigned i = 0; i < sizeof(Integer); ++i) {
         destination[i] = static_cast<Byte>(value >> (8 * i));
     }
 }
 
-void append_le32(std::vector<Byte>& bytes, std::uint32_t value) {
-    const auto offset = bytes.size();
-    bytes.resize(offset + sizeof(value));
-    store_le(bytes.data() + offset, value);
-}
+struct ByteInput {
+    const Byte* data;
+    std::size_t size;
 
-void blake2b_mix(Word& a, Word& b, Word& c, Word& d, Word x, Word y) {
+    __device__ Byte operator[](std::size_t index) const {
+        return data[index];
+    }
+};
+
+struct PrefixedInput {
+    const Byte* data;
+    std::size_t size;
+    unsigned output_size;
+
+    __device__ Byte operator[](std::size_t index) const {
+        return index < 4 ? static_cast<Byte>(output_size >> (8 * index)) : data[index - 4];
+    }
+};
+
+struct PrehashInput {
+    const Byte* password;
+    std::size_t password_size;
+    const Byte* salt;
+    std::uint32_t fields[7];
+    std::size_t size;
+
+    __device__ Byte operator[](std::size_t index) const {
+        if (index < sizeof(fields)) {
+            return static_cast<Byte>(fields[index / 4] >> (8 * (index % 4)));
+        }
+        index -= sizeof(fields);
+        if (index < password_size) {
+            return password[index];
+        }
+        index -= password_size;
+        if (index < 4) {
+            return index == 0 ? 16 : 0;
+        }
+        return index < 20 ? salt[index - 4] : 0;
+    }
+};
+
+__device__ void blake2b_mix(Word& a, Word& b, Word& c, Word& d, Word x, Word y) {
     a += b + x;
-    d = std::rotr(d ^ a, 32);
+    d = rotate_right(d ^ a, 32);
     c += d;
-    b = std::rotr(b ^ c, 24);
+    b = rotate_right(b ^ c, 24);
     a += b + y;
-    d = std::rotr(d ^ a, 16);
+    d = rotate_right(d ^ a, 16);
     c += d;
-    b = std::rotr(b ^ c, 63);
+    b = rotate_right(b ^ c, 63);
 }
 
-void blake2b(std::span<const Byte> input, std::span<Byte> output) {
-    std::array<Word, 8> state;
-    std::ranges::copy(blake2b_iv, state.begin());
-    state[0] ^= 0x01010000 | output.size();
-    Word processed{};
+template <class Input>
+__device__ void blake2b(Input input, Byte* output, unsigned output_size) {
+    constexpr Word iv[]{
+        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    };
+    constexpr unsigned schedule[10][16]{
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+        {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
+        {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
+        {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
+        {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
+        {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
+        {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
+        {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
+        {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
+        {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
+    };
+    Word state[8];
+    for (unsigned i = 0; i < 8; ++i) {
+        state[i] = iv[i];
+    }
+    state[0] ^= 0x01010000 | output_size;
+    std::size_t processed{};
     do {
         Word message[16]{};
-        const auto block = input.first(std::min(input.size(), sizeof(message)));
-        for (std::size_t i = 0; i < block.size(); ++i) {
-            message[i / 8] |= static_cast<Word>(block[i]) << (8 * (i % 8));
+        const auto remaining = input.size - processed;
+        const auto count = remaining < sizeof(message) ? remaining : sizeof(message);
+        for (std::size_t i = 0; i < count; ++i) {
+            message[i / 8] |= static_cast<Word>(input[processed + i]) << (8 * (i % 8));
         }
-        processed += block.size();
-        input = input.subspan(block.size());
-
+        processed += count;
         Word v[16];
-        std::ranges::copy(state, v);
-        std::ranges::copy(blake2b_iv, v + state.size());
+        for (unsigned i = 0; i < 8; ++i) {
+            v[i] = state[i];
+            v[i + 8] = iv[i];
+        }
         v[12] ^= processed;
-        if (input.empty()) {
+        if (processed == input.size) {
             v[14] = ~v[14];
         }
         for (unsigned round = 0; round < 12; ++round) {
-            const auto& s = blake2b_schedule[round % 10];
+            const auto& s = schedule[round % 10];
             for (unsigned column = 0; column < 4; ++column) {
                 blake2b_mix(v[column], v[4 + column], v[8 + column], v[12 + column],
                             message[s[2 * column]], message[s[2 * column + 1]]);
@@ -99,72 +144,72 @@ void blake2b(std::span<const Byte> input, std::span<Byte> output) {
                             message[s[9 + 2 * column]]);
             }
         }
-        for (unsigned i = 0; i < state.size(); ++i) {
-            state[i] ^= v[i] ^ v[i + state.size()];
+        for (unsigned i = 0; i < 8; ++i) {
+            state[i] ^= v[i] ^ v[i + 8];
         }
-    } while (!input.empty());
+    } while (processed != input.size);
 
-    for (std::size_t i = 0; i < output.size(); ++i) {
+    for (unsigned i = 0; i < output_size; ++i) {
         output[i] = static_cast<Byte>(state[i / 8] >> (8 * (i % 8)));
     }
 }
 
-// RFC 9106 H' gets the output length as the first four bytes of its input.
-void blake2b_long(std::span<const Byte> prefixed, std::span<Byte> output) {
-    if (output.size() <= 64) {
-        blake2b(prefixed, output);
+// RFC 9106 H': the 1024-byte output length is already part of the seed.
+__device__ void initial_block(const Byte* seed, Byte* output) {
+    Byte intermediate[64];
+    blake2b(ByteInput{seed, 76}, intermediate, 64);
+    unsigned remaining = sizeof(Block);
+    while (remaining > 64) {
+        for (unsigned i = 0; i < 32; ++i) {
+            output[i] = intermediate[i];
+        }
+        output += 32;
+        remaining -= 32;
+        if (remaining > 64) {
+            blake2b(ByteInput{intermediate, 64}, intermediate, 64);
+        }
+    }
+    blake2b(ByteInput{intermediate, 64}, output, remaining);
+}
+
+__global__ void validate_lengths(CudaDeviceBatch batch, unsigned* invalid) {
+    const auto candidate = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (candidate < batch.count &&
+        batch.offsets[candidate + 1] - batch.offsets[candidate] > 0xffffffffULL) {
+        atomicExch(invalid, 1U);
+    }
+}
+
+__global__ void initial_hash(CudaDeviceBatch batch, Byte* hashes, DeviceTarget target) {
+    const auto candidate = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (candidate >= batch.count) {
         return;
     }
-    std::array<Byte, 64> intermediate;
-    blake2b(prefixed, intermediate);
-    while (output.size() > intermediate.size()) {
-        std::ranges::copy_n(intermediate.begin(), 32, output.begin());
-        output = output.subspan(32);
-        if (output.size() > intermediate.size()) {
-            blake2b(intermediate, intermediate);
-        }
-    }
-    blake2b(intermediate, output);
+    const auto begin = batch.offsets[candidate];
+    const auto size = batch.offsets[candidate + 1] - begin;
+    const PrehashInput input{batch.bytes + begin,
+                             size,
+                             target.salt,
+                             {target.costs.lanes, 32, target.costs.memory_kib,
+                              target.costs.iterations, argon2_version, argon2id_type,
+                              static_cast<std::uint32_t>(size)},
+                             56 + size};
+    blake2b(input, hashes + candidate * prehash_bytes, prehash_bytes);
 }
 
-std::vector<Block> initial_blocks(std::span<const Byte> input, const Argon2id::salt_type& salt,
-                                  Argon2idParameters costs) {
-    std::vector<Byte> prehash;
-    prehash.reserve(10 * sizeof(std::uint32_t) + input.size() + salt.size());
-    for (const auto field :
-         {costs.lanes, static_cast<std::uint32_t>(Argon2id::digest_type{}.size()), costs.memory_kib,
-          costs.iterations, argon2_version, argon2id_type,
-          static_cast<std::uint32_t>(input.size())}) {
-        append_le32(prehash, field);
+__global__ void initialize_lanes(Block* memory, const Byte* hashes, unsigned lanes,
+                                 unsigned lane_length) {
+    const auto candidate = blockIdx.x / lanes;
+    const auto lane = blockIdx.x % lanes;
+    const auto lane_start = static_cast<std::size_t>(blockIdx.x) * lane_length;
+    Byte seed[76];
+    store_le(seed, static_cast<std::uint32_t>(sizeof(Block)));
+    for (unsigned i = 0; i < prehash_bytes; ++i) {
+        seed[4 + i] = hashes[static_cast<std::size_t>(candidate) * prehash_bytes + i];
     }
-    if (!input.empty()) {
-        prehash.insert(prehash.end(), input.begin(), input.end());
-    }
-    append_le32(prehash, static_cast<std::uint32_t>(salt.size()));
-    prehash.insert(prehash.end(), salt.begin(), salt.end());
-    append_le32(prehash, 0); // Secret length.
-    append_le32(prehash, 0); // Associated data length.
-
-    std::array<Byte, 76> seed{};
-    store_le(seed.data(), static_cast<std::uint32_t>(sizeof(Block)));
-    blake2b(prehash, std::span{seed}.subspan<4, 64>());
-
-    // CUDA device words are little-endian, as are the host words on CUDA platforms.
-    static_assert(std::endian::native == std::endian::little);
-    std::vector<Block> initial(static_cast<std::size_t>(costs.lanes) * 2);
-    for (std::uint32_t lane = 0; lane < costs.lanes; ++lane) {
-        store_le(seed.data() + 72, lane);
-        for (std::uint32_t index = 0; index < 2; ++index) {
-            store_le(seed.data() + 68, index);
-            auto& block = initial[static_cast<std::size_t>(lane) * 2 + index];
-            blake2b_long(seed, {reinterpret_cast<Byte*>(&block), sizeof(block)});
-        }
-    }
-    return initial;
-}
-
-__device__ Word rotate_right(Word value, unsigned bits) {
-    return (value >> bits) | (value << (64 - bits));
+    store_le(seed + 68, threadIdx.x);
+    store_le(seed + 72, lane);
+    initial_block(seed, reinterpret_cast<Byte*>(memory + lane_start + threadIdx.x));
 }
 
 __device__ Word blamka(Word a, Word b) {
@@ -222,21 +267,15 @@ __device__ void compress(Block* output, const Block* left, const Block* right, W
     __syncthreads();
 }
 
-__global__ void initialize_lanes(Block* memory, const Block* seeds, unsigned lane_length) {
-    const auto lane_start = static_cast<std::size_t>(blockIdx.x) * lane_length;
-    const auto seed_start = static_cast<std::size_t>(blockIdx.x) * 2;
-    memory[lane_start].words[threadIdx.x] = seeds[seed_start].words[threadIdx.x];
-    memory[lane_start + 1].words[threadIdx.x] = seeds[seed_start + 1].words[threadIdx.x];
-}
-
-__global__ void fill_slice(Block* memory, unsigned segment_length, unsigned iterations,
-                           unsigned pass, unsigned slice) {
+__global__ void fill_slice(Block* memory, unsigned lanes, unsigned segment_length,
+                           unsigned iterations, unsigned pass, unsigned slice) {
     __shared__ Word matrix[words_per_block];
     __shared__ Block address_input;
     __shared__ Block addresses;
 
-    const auto lane = blockIdx.x;
+    const auto lane = blockIdx.x % lanes;
     const auto lane_length = slices * segment_length;
+    memory += static_cast<std::size_t>(blockIdx.x / lanes) * lanes * lane_length;
     const auto slice_start = slice * segment_length;
     const auto segment_start = pass == 0 && slice == 0 ? 2U : 0U;
     const auto lane_start = static_cast<std::size_t>(lane) * lane_length;
@@ -245,8 +284,7 @@ __global__ void fill_slice(Block* memory, unsigned segment_length, unsigned iter
         pass != 0 && slice != slices - 1 ? slice_start + segment_length : 0;
 
     if (independent) {
-        const Word fields[]{pass,       lane,
-                            slice,      static_cast<Word>(gridDim.x) * lane_length,
+        const Word fields[]{pass,       lane,         slice, static_cast<Word>(lanes) * lane_length,
                             iterations, argon2id_type};
         for (unsigned word = threadIdx.x; word < words_per_block; word += blockDim.x) {
             address_input.words[word] = word < 6 ? fields[word] : 0;
@@ -270,7 +308,7 @@ __global__ void fill_slice(Block* memory, unsigned segment_length, unsigned iter
         const auto random =
             independent ? addresses.words[index % words_per_block] : previous->words[0];
         const auto reference_lane =
-            pass == 0 && slice == 0 ? lane : static_cast<unsigned>(random >> 32) % gridDim.x;
+            pass == 0 && slice == 0 ? lane : static_cast<unsigned>(random >> 32) % lanes;
 
         // Other lanes cannot reference the segment currently being written.
         const auto completed = pass == 0 ? slice_start : lane_length - segment_length;
@@ -285,71 +323,116 @@ __global__ void fill_slice(Block* memory, unsigned segment_length, unsigned iter
     }
 }
 
-__global__ void reduce_lanes(const Block* memory, Block* output, unsigned lanes,
-                             unsigned lane_length) {
+__global__ void finalize(const Block* memory, CudaMatch* match, DeviceTarget target,
+                         unsigned lane_length) {
+    __shared__ Block last;
+    memory += static_cast<std::size_t>(blockIdx.x) * target.costs.lanes * lane_length;
     Word result{};
-    for (unsigned lane = 0; lane < lanes; ++lane) {
+    for (unsigned lane = 0; lane < target.costs.lanes; ++lane) {
         const auto end = (static_cast<std::size_t>(lane) + 1) * lane_length - 1;
         result ^= memory[end].words[threadIdx.x];
     }
-    output->words[threadIdx.x] = result;
-}
-
-}
-
-Argon2id::digest_type argon2id_cuda_hash(std::span<const Byte> input,
-                                         const Argon2id::salt_type& salt, Argon2idParameters costs,
-                                         int device) {
-    if (costs.lanes == 0 || costs.lanes > 0x00ffffff || costs.memory_kib < 8 * costs.lanes ||
-        costs.iterations == 0 || input.size() > std::numeric_limits<std::uint32_t>::max()) {
-        throw std::invalid_argument("invalid Argon2id input length or costs");
-    }
-
-    const auto segment_length = costs.memory_kib / (slices * costs.lanes);
-    const auto lane_length = segment_length * slices;
-    const CudaContext context(device);
-    const auto stream = context.stream();
-    if (costs.lanes > static_cast<unsigned>(context.properties().maxGridSize[0])) {
-        throw std::invalid_argument("Argon2id lanes exceed the CUDA grid limit");
-    }
-
-    CudaBuffer<Block> matrix(static_cast<std::size_t>(lane_length) * costs.lanes);
-    CudaBuffer<Block> workspace(static_cast<std::size_t>(costs.lanes) * 2);
-    const auto seeds = initial_blocks(input, salt, costs);
-    Block last;
-    try {
-        check_cuda(cudaMemcpyAsync(workspace.data(), seeds.data(), seeds.size() * sizeof(Block),
-                                   cudaMemcpyHostToDevice, stream),
-                   "cudaMemcpyAsync(Argon2id seeds)");
-        initialize_lanes<<<costs.lanes, words_per_block, 0, stream>>>(
-            matrix.data(), workspace.data(), lane_length);
-        check_cuda(cudaGetLastError(), "initialize_lanes");
-        // Separate launches synchronize slices across all lanes on the same stream.
-        for (unsigned pass = 0; pass < costs.iterations; ++pass) {
-            for (unsigned slice = 0; slice < slices; ++slice) {
-                fill_slice<<<costs.lanes, threads_per_lane, 0, stream>>>(
-                    matrix.data(), segment_length, costs.iterations, pass, slice);
-                check_cuda(cudaGetLastError(), "fill_slice");
-            }
+    last.words[threadIdx.x] = result;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        Byte digest[32];
+        blake2b(PrefixedInput{reinterpret_cast<const Byte*>(&last), sizeof(Block) + 4, 32}, digest,
+                32);
+        bool equal = true;
+        for (unsigned i = 0; i < sizeof(digest); ++i) {
+            equal = equal && digest[i] == target.digest[i];
         }
-        reduce_lanes<<<1, words_per_block, 0, stream>>>(matrix.data(), workspace.data(),
-                                                        costs.lanes, lane_length);
-        check_cuda(cudaGetLastError(), "reduce_lanes");
-        check_cuda(
-            cudaMemcpyAsync(&last, workspace.data(), sizeof(last), cudaMemcpyDeviceToHost, stream),
-            "cudaMemcpyAsync(Argon2id final block)");
-        context.synchronize();
-    } catch (...) {
-        context.drain();
-        throw;
+        if (equal) {
+            atomicMin(&match->index, static_cast<unsigned long long>(blockIdx.x));
+        }
+    }
+}
+
+}
+
+Argon2idCuda::Session::Session(const target_type& target, const CudaContext& context,
+                               std::size_t batch_size, std::size_t workspace_bytes)
+    : target_(target) {
+    const auto costs = target.parameters;
+    if (costs.lanes == 0 || costs.lanes > 0x00ffffff || costs.memory_kib < 8 * costs.lanes ||
+        costs.iterations == 0) {
+        throw std::invalid_argument("invalid Argon2id costs");
+    }
+    if (batch_size == 0) {
+        throw std::invalid_argument("Argon2id CUDA batch size must be positive");
+    }
+    if (costs.memory_kib > (std::numeric_limits<std::size_t>::max() - prehash_bytes) / 1024) {
+        throw std::length_error("Argon2id CUDA workspace size overflow");
+    }
+    segment_length_ = costs.memory_kib / (slices * costs.lanes);
+    const auto blocks = static_cast<std::size_t>(segment_length_) * slices * costs.lanes;
+    const auto bytes_per_candidate = blocks * sizeof(Block) + prehash_bytes;
+    if (workspace_bytes < sizeof(unsigned) ||
+        (workspace_bytes - sizeof(unsigned)) / bytes_per_candidate == 0) {
+        throw std::invalid_argument("Argon2id CUDA workspace is too small for one candidate");
+    }
+    const auto grid_capacity =
+        static_cast<std::size_t>(context.properties().maxGridSize[0]) / costs.lanes;
+    if (grid_capacity == 0 || context.properties().maxThreadsPerBlock < words_per_block) {
+        throw std::invalid_argument("Argon2id CUDA device launch limits are too small");
+    }
+    batch_size_ = std::min(
+        {batch_size, grid_capacity, (workspace_bytes - sizeof(unsigned)) / bytes_per_candidate});
+    matrix_.reserve(batch_size_ * blocks * words_per_block);
+    prehash_.reserve(batch_size_ * prehash_bytes);
+    invalid_.reserve(1);
+}
+
+void Argon2idCuda::Session::launch(CudaDeviceBatch batch, CudaMatch* match, cudaStream_t stream) {
+    if (batch.count > batch_size_) {
+        throw std::invalid_argument("Argon2id CUDA batch exceeds session capacity");
+    }
+    if (batch.count == 0) {
+        return;
+    }
+    constexpr unsigned threads = 128;
+    const auto groups = static_cast<unsigned>((batch.count + threads - 1) / threads);
+    check_cuda(cudaMemsetAsync(invalid_.data(), 0, sizeof(unsigned), stream),
+               "cudaMemsetAsync(Argon2id validation)");
+    validate_lengths<<<groups, threads, 0, stream>>>(batch, invalid_.data());
+    check_cuda(cudaGetLastError(), "Argon2id validate_lengths");
+    check_cuda(cudaMemcpyAsync(&invalid_input_, invalid_.data(), sizeof(invalid_input_),
+                               cudaMemcpyDeviceToHost, stream),
+               "cudaMemcpyAsync(Argon2id validation)");
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize(Argon2id validation)");
+    if (invalid_input_ != 0) {
+        throw std::length_error("Argon2id candidate length exceeds UINT32_MAX");
     }
 
-    Argon2id::digest_type digest;
-    std::array<Byte, sizeof(std::uint32_t) + sizeof(last)> prefixed;
-    store_le(prefixed.data(), static_cast<std::uint32_t>(digest.size()));
-    std::ranges::copy_n(reinterpret_cast<const Byte*>(&last), sizeof(last), prefixed.begin() + 4);
-    blake2b_long(prefixed, digest);
-    return digest;
+    DeviceTarget target;
+    std::ranges::copy(target_.salt, target.salt);
+    std::ranges::copy(target_.digest, target.digest);
+    target.costs = target_.parameters;
+    const auto lanes = target.costs.lanes;
+    const auto lane_length = segment_length_ * slices;
+    const auto lane_groups = static_cast<unsigned>(batch.count * lanes);
+    auto* memory = reinterpret_cast<Block*>(matrix_.data());
+    initial_hash<<<groups, threads, 0, stream>>>(batch, prehash_.data(), target);
+    check_cuda(cudaGetLastError(), "Argon2id initial_hash");
+    initialize_lanes<<<lane_groups, 2, 0, stream>>>(memory, prehash_.data(), lanes, lane_length);
+    check_cuda(cudaGetLastError(), "Argon2id initialize_lanes");
+    // Separate launches synchronize slices across every candidate's lanes.
+    for (unsigned pass = 0; pass < target.costs.iterations; ++pass) {
+        for (unsigned slice = 0; slice < slices; ++slice) {
+            fill_slice<<<lane_groups, threads_per_lane, 0, stream>>>(
+                memory, lanes, segment_length_, target.costs.iterations, pass, slice);
+            check_cuda(cudaGetLastError(), "Argon2id fill_slice");
+        }
+    }
+    finalize<<<static_cast<unsigned>(batch.count), words_per_block, 0, stream>>>(
+        memory, match, target, lane_length);
+    check_cuda(cudaGetLastError(), "Argon2id finalize");
+}
+
+Argon2idCuda::Session Argon2idCuda::create_session(const target_type& target,
+                                                   const CudaContext& context,
+                                                   std::size_t batch_size) const {
+    return Session(target, context, batch_size, workspace_bytes_);
 }
 
 }

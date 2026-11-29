@@ -18,9 +18,4 @@ if(PWBENCH_ENABLE_CUDA)
         PUBLIC pwbench::cuda
         PRIVATE pwbench::options
     )
-
-    add_executable(argon2id_cuda_bench cuda_bench.cpp)
-    target_link_libraries(argon2id_cuda_bench
-        PRIVATE pwbench::argon2id_cuda pwbench::argon2id pwbench::options
-    )
 endif()
