@@ -16,6 +16,7 @@ if(PWBENCH_ENABLE_CUDA)
             pwbench::md5_cuda
             pwbench::sha256_cuda
             pwbench::argon2id_cuda
+            pwbench::pbkdf2_sha256_cuda
     )
 endif()
 
