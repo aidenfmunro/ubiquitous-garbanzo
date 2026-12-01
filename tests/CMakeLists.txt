@@ -35,6 +35,13 @@ foreach(suite IN ITEMS app modules md5 sha256 argon2id pbkdf2_sha256)
     pwbench_add_test(${suite} 30 pwbench::${suite})
 endforeach()
 
+if(PWBENCH_ENABLE_BCRYPT)
+    pwbench_add_test(bcrypt 10 pwbench::bcrypt)
+    if(PWBENCH_ENABLE_CUDA)
+        pwbench_add_test(bcrypt_cuda 30 pwbench::bcrypt_cuda pwbench::bcrypt)
+    endif()
+endif()
+
 pwbench_add_test(cli 10)
 add_dependencies(cli_test pwbench)
 target_compile_definitions(cli_test

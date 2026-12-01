@@ -684,15 +684,29 @@ compute-sanitizer --tool synccheck --error-exitcode 99 \
 инициализации, даже при достаточной физической памяти. Это настройка процесса
 с санитайзером; обычные измерения выполняются без санитайзеров.
 
-## Бенчмарк bcrypt на CPU
+## Бенчмарки bcrypt на CPU и CUDA
 
-Для отдельного бенчмарка нужен пакет разработки libxcrypt с поддержкой bcrypt.
-Программа создаёт случайную соль и измеряет время одного хеширования фиксированной
-тестовой строки. Генерация соли исключена из замера. Аргумент задаёт логарифмическую
-стоимость (4–31, по умолчанию 12).
+Для бенчмарков bcrypt нужен пакет разработки libxcrypt с поддержкой `$2b$`.
+Реализации находятся в `src/bcrypt/bcrypt.impl.cpp` и `src/bcrypt/bcrypt.impl.cu`.
+CPU-бенчмарк создаёт случайную соль и измеряет одно хеширование фиксированной
+тестовой строки. Генерация соли происходит до замера. Первый аргумент задаёт
+логарифмическую стоимость (4–31, по умолчанию 12).
 
 ```bash
 cmake -S . -B build -DPWBENCH_ENABLE_BCRYPT=ON
 cmake --build build --target bcrypt_cpu_bench
 ./build/src/bcrypt/bcrypt_cpu_bench 12
+```
+
+CUDA-бенчмарк хеширует ту же тестовую строку на одном потоке GPU и сравнивает
+результат с libxcrypt. Обе реализации используют одну фиксированную соль.
+`cuda_ns` включает инициализацию CUDA, подготовку буфера, запуск ядра и чтение
+результата. При совпадении программа печатает `match=true`, `cpu_ns` и `cuda_ns`.
+Второй позиционный аргумент выбирает CUDA-устройство (по умолчанию 0).
+
+```bash
+cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DPWBENCH_ENABLE_BCRYPT=ON -DPWBENCH_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
+cmake --build build-cuda --target bcrypt_cuda_bench
+./build-cuda/src/bcrypt/bcrypt_cuda_bench 12 0
 ```
