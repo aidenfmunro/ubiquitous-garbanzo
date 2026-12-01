@@ -13,6 +13,7 @@ include(cmake/CompilerOptions.cmake)
 find_package(Threads REQUIRED)
 
 add_library(pwbench_core
+    src/bruteforce.cpp
     src/cpu_run_state.cpp
     src/registry.cpp
     src/wordlist.cpp

@@ -1,4 +1,11 @@
-add_library(pwbench_modules md5.cpp sha256.cpp argon2id.cpp pbkdf2_sha256.cpp wordlist.cpp)
+add_library(pwbench_modules
+    md5.cpp
+    sha256.cpp
+    argon2id.cpp
+    pbkdf2_sha256.cpp
+    wordlist.cpp
+    bruteforce.cpp
+)
 add_library(pwbench::modules ALIAS pwbench_modules)
 target_link_libraries(pwbench_modules
     PUBLIC

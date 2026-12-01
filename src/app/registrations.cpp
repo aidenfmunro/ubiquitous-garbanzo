@@ -2,6 +2,7 @@
 
 #include "pwbench/cpu_module.hpp"
 #include "pwbench/modules/argon2id.hpp"
+#include "pwbench/modules/bruteforce.hpp"
 #include "pwbench/modules/md5.hpp"
 #include "pwbench/modules/pbkdf2_sha256.hpp"
 #include "pwbench/modules/sha256.hpp"
@@ -19,11 +20,13 @@ namespace pwbench::app {
 Registry make_registry() {
     Registry registry;
     register_cpu<Md5Module, WordlistModule>(registry);
+    register_cpu<Md5Module, BruteforceModule>(registry);
     register_cpu<Sha256Module, WordlistModule>(registry);
     register_cpu<Argon2idModule, WordlistModule>(registry);
     register_cpu<Pbkdf2Sha256Module, WordlistModule>(registry);
 #ifdef PWBENCH_ENABLE_CUDA
     register_cuda<Md5CudaModule, WordlistModule>(registry);
+    register_cuda<Md5CudaModule, BruteforceModule>(registry);
     register_cuda<Sha256CudaModule, WordlistModule>(registry);
     register_cuda<Argon2idCudaModule, WordlistModule>(registry);
     register_cuda<Pbkdf2Sha256CudaModule, WordlistModule>(registry);
