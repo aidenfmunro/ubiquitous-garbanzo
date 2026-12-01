@@ -9,9 +9,6 @@ target_link_libraries(pwbench_bcrypt
     PRIVATE "${XCRYPT_LIBRARY}" pwbench::options
 )
 
-add_executable(bcrypt_cpu_bench cpu_bench.cpp)
-target_link_libraries(bcrypt_cpu_bench PRIVATE pwbench::bcrypt pwbench::options)
-
 if(PWBENCH_ENABLE_CUDA)
     add_library(pwbench_bcrypt_cuda bcrypt.impl.cu)
     add_library(pwbench::bcrypt_cuda ALIAS pwbench_bcrypt_cuda)
@@ -19,10 +16,5 @@ if(PWBENCH_ENABLE_CUDA)
     target_link_libraries(pwbench_bcrypt_cuda
         PUBLIC pwbench::cuda
         PRIVATE pwbench::options
-    )
-
-    add_executable(bcrypt_cuda_bench cuda_bench.cpp)
-    target_link_libraries(bcrypt_cuda_bench
-        PRIVATE pwbench::bcrypt pwbench::bcrypt_cuda pwbench::options
     )
 endif()

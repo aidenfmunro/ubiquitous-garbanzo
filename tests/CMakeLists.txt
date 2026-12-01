@@ -49,6 +49,10 @@ target_compile_definitions(cli_test
         "PWBENCH_CLI_PATH=\"$<TARGET_FILE:pwbench>\""
 )
 
+if(PWBENCH_ENABLE_BCRYPT)
+    target_compile_definitions(cli_test PRIVATE PWBENCH_ENABLE_BCRYPT)
+endif()
+
 if(PWBENCH_ENABLE_CUDA)
     target_compile_definitions(cli_test PRIVATE PWBENCH_ENABLE_CUDA)
     target_link_libraries(cli_test PRIVATE pwbench::cuda)

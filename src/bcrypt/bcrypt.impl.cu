@@ -1,6 +1,6 @@
 #include "pwbench/algorithms/bcrypt.impl.cuh"
 
-#include "bench_fixture.hpp"
+#include "pwbench/detail/bcrypt_fixture.hpp"
 #include "blowfish_constants.cuh"
 #include "pwbench/cuda/runtime.hpp"
 

@@ -14,6 +14,15 @@ if(PWBENCH_ENABLE_CUDA)
     target_link_libraries(pwbench_modules PUBLIC pwbench::md5_cuda pwbench::sha256_cuda)
 endif()
 
+if(PWBENCH_ENABLE_BCRYPT)
+    target_sources(pwbench_modules PRIVATE bcrypt.cpp)
+    target_compile_definitions(pwbench_modules PUBLIC PWBENCH_ENABLE_BCRYPT)
+    target_link_libraries(pwbench_modules PRIVATE pwbench::bcrypt)
+    if(PWBENCH_ENABLE_CUDA)
+        target_link_libraries(pwbench_modules PRIVATE pwbench::bcrypt_cuda)
+    endif()
+endif()
+
 target_compile_definitions(pwbench_modules
     PRIVATE
         PWBENCH_DEFAULT_WORDLIST="${PWBENCH_WORDLIST_PATH}"

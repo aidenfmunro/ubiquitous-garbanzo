@@ -1,7 +1,7 @@
 #include "cuda_test_support.hpp"
 #include "pwbench/algorithms/bcrypt.impl.cuh"
 
-#include "../src/bcrypt/bench_fixture.hpp"
+#include "pwbench/detail/bcrypt_fixture.hpp"
 
 namespace {
 

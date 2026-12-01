@@ -388,4 +388,44 @@ TEST(Pbkdf2Sha256CliTest, RejectsInvalidIterations) {
     expects(result, 2, "PBKDF2 iterations must be in range 1..INT_MAX");
 }
 
+#ifdef PWBENCH_ENABLE_BCRYPT
+TEST(BcryptCliTest, RunsFixtureOnCpu) {
+    TempDirectory directory;
+    const auto result =
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cpu",
+                           "--password", "pwbench-bcrypt", "--cost", "4"});
+    expects(result, 0, "target_hash: $2b$04$");
+    expects(result, 0, "status: found\ncandidate: \"pwbench-bcrypt\"\nchecks: 1\n");
+}
+
+TEST(BcryptCliTest, RejectsInvalidCost) {
+    TempDirectory directory;
+    const auto result =
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cpu",
+                           "--password", "pwbench-bcrypt", "--cost", "32"});
+    expects(result, 2, "bcrypt cost must be an integer from 4 to 31");
+}
+
+TEST(BcryptCliTest, RequiresTheBuiltInFixture) {
+    TempDirectory directory;
+    const auto result =
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cpu",
+                           "--password", "other", "--cost", "4"});
+    expects(result, 2, "the bcrypt fixture requires --password pwbench-bcrypt");
+}
+
+#ifdef PWBENCH_ENABLE_CUDA
+using BcryptCudaCliTest = fixtures::CudaTest;
+
+TEST_F(BcryptCudaCliTest, RunsFixtureOnCuda) {
+    TempDirectory directory;
+    const auto result =
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cuda",
+                           "--password", "pwbench-bcrypt", "--cost", "4", "--device", "0"});
+    expects(result, 0, "backend: cuda\ntarget_hash: $2b$04$");
+    expects(result, 0, "status: found\ncandidate: \"pwbench-bcrypt\"\nchecks: 1\n");
+}
+#endif
+#endif
+
 }
