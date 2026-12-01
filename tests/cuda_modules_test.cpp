@@ -1,3 +1,5 @@
+#include "pwbench/modules/argon2id.cuh"
+#include "pwbench/modules/argon2id.hpp"
 #include "pwbench/modules/md5.cuh"
 #include "pwbench/modules/sha256.cuh"
 #include "pwbench/modules/wordlist.hpp"
@@ -21,6 +23,9 @@ pwbench::Registry registry() {
     pwbench::register_cuda<pwbench::Md5CudaModule, pwbench::WordlistModule>(registry);
     pwbench::register_cuda<pwbench::Sha256CudaModule, fixtures::BlocksModule>(registry);
     pwbench::register_cuda<pwbench::Sha256CudaModule, pwbench::WordlistModule>(registry);
+    pwbench::register_cpu<pwbench::Argon2idModule, fixtures::BlocksModule>(registry);
+    pwbench::register_cuda<pwbench::Argon2idCudaModule, fixtures::BlocksModule>(registry);
+    pwbench::register_cuda<pwbench::Argon2idCudaModule, pwbench::WordlistModule>(registry);
     return registry;
 }
 
@@ -55,10 +60,70 @@ TEST(CudaOptionsTest, PreparesWithoutInitializingCudaAndHasIndependentSchemas) {
     EXPECT_EQ(result.checks, 0U);
     EXPECT_TRUE(registry.supports({"md5", "wordlist", pwbench::Backend::cuda}));
     EXPECT_TRUE(registry.supports({"sha256", "wordlist", pwbench::Backend::cuda}));
-    EXPECT_FALSE(registry.supports({"argon2id", "wordlist", pwbench::Backend::cuda}));
+    EXPECT_TRUE(registry.supports({"argon2id", "wordlist", pwbench::Backend::cuda}));
     EXPECT_THROW(
         (pwbench::register_cuda<fixtures::CudaSumModule, fixtures::BlocksModule>(registry)),
         std::invalid_argument);
+}
+
+TEST(CudaOptionsTest, Argon2idWorkspaceIsCudaOnlyAndValidatedWithoutDevice) {
+    auto registry = ::registry();
+    const pwbench::Selection selection{"argon2id", "test-blocks", pwbench::Backend::cuda};
+    const auto schema = registry.options(selection);
+    const auto workspace = std::ranges::find(schema, "workspace-mib", &pwbench::OptionSpec::name);
+    ASSERT_NE(workspace, schema.end());
+    EXPECT_EQ(workspace->default_value, "1024");
+    const auto memory = std::ranges::find(schema, "memory-kib", &pwbench::OptionSpec::name);
+    ASSERT_NE(memory, schema.end());
+    EXPECT_EQ(memory->default_value, "65536");
+    for (const auto* value : {"0", "-1", "", "bad", "18446744073709551615"}) {
+        EXPECT_THROW(registry.prepare(selection, {{}, {{"workspace-mib", value}}}),
+                     std::invalid_argument);
+    }
+    EXPECT_THROW(registry.prepare({"argon2id", "test-blocks", pwbench::Backend::cpu},
+                                  {{}, {{"workspace-mib", "1"}}}),
+                 std::invalid_argument);
+    EXPECT_THROW(registry.prepare({"md5", "test-blocks", pwbench::Backend::cuda},
+                                  {{}, {{"workspace-mib", "1"}}}),
+                 std::invalid_argument);
+    auto prepared = registry.prepare(selection, {{}, {{"memory-kib", "8"}, {"iterations", "1"}}});
+    const auto result = prepared.run({.max_checks = 0, .time_limit = std::nullopt});
+    EXPECT_EQ(result.reason, pwbench::StopReason::check_limit);
+    EXPECT_EQ(result.checks, 0U);
+}
+
+TEST_F(CudaModulesTest, Argon2idOwnsStateForRepeatedAndConcurrentRuns) {
+    pwbench::PreparedExperiment prepared;
+    {
+        auto registry = ::registry();
+        const auto password = fixtures::bytes("beta");
+        pwbench::Parameters parameters{{"memory-kib", "32"},
+                                       {"iterations", "2"},
+                                       {"lanes", "2"},
+                                       {"workspace-mib", "1"},
+                                       {"batch-size", "2"}};
+        prepared = registry.prepare({"argon2id", "test-blocks", pwbench::Backend::cuda},
+                                    {fixtures::view(password), parameters});
+        parameters.erase("workspace-mib");
+        parameters.erase("batch-size");
+        const auto cpu = registry.prepare({"argon2id", "test-blocks", pwbench::Backend::cpu},
+                                          {fixtures::view(password), parameters});
+        EXPECT_EQ(prepared.target_hash, cpu.target_hash);
+    }
+    for (int i = 0; i < 2; ++i) {
+        const auto result = prepared.run();
+        EXPECT_EQ(result.reason, pwbench::StopReason::found) << result.error;
+        EXPECT_EQ(result.candidate, fixtures::bytes("beta"));
+        EXPECT_EQ(result.checks, 2U);
+    }
+    auto first = std::async(std::launch::async, [&prepared] { return prepared.run(); });
+    auto second = std::async(std::launch::async, [&prepared] { return prepared.run(); });
+    for (auto* future : {&first, &second}) {
+        const auto result = future->get();
+        EXPECT_EQ(result.reason, pwbench::StopReason::found) << result.error;
+        EXPECT_EQ(result.candidate, fixtures::bytes("beta"));
+        EXPECT_EQ(result.checks, 2U);
+    }
 }
 
 TEST_F(CudaModulesTest, OwnsMoveOnlyTargetAndConfigurationAcrossRepeatedRuns) {
