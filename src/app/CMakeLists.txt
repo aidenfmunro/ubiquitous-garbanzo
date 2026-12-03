@@ -15,6 +15,7 @@ target_link_libraries(pwbench
         pwbench::options
 )
 if(PWBENCH_ENABLE_CUDA)
+    target_sources(pwbench PRIVATE registrations_cuda.cpp)
     target_compile_definitions(pwbench PRIVATE PWBENCH_ENABLE_CUDA)
 endif()
 add_dependencies(pwbench pwbench_wordlist)

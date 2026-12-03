@@ -185,6 +185,23 @@ TEST(CliMatrixTest, ListsEachSupportedCombinationExactlyOnce) {
     EXPECT_EQ(seen, expected);
 }
 
+TEST(CliMatrixTest, ComposesOptionsForTheSelectedBackend) {
+    TempDirectory directory;
+    const auto check = [&](std::string backend, std::string_view option, std::string_view other) {
+        const auto help = invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist",
+                                             "--backend", backend, "--help"});
+        expects(help, 0, "--cost N");
+        EXPECT_NE(help.output.find("--wordlist PATH"), std::string::npos);
+        EXPECT_NE(help.output.find(option), std::string::npos);
+        EXPECT_EQ(help.output.find(other), std::string::npos);
+        EXPECT_EQ(help.output.find("target_hash:"), std::string::npos);
+    };
+    check("cpu", "--threads N", "--batch-size N");
+#ifdef PWBENCH_ENABLE_CUDA
+    check("cuda", "--batch-size N", "--threads N");
+#endif
+}
+
 TEST_F(Md5CliTest, ShowsHelpWithoutArguments) {
     const auto result = invoke(directory, {});
     EXPECT_EQ(result.code, 0) << result.errors;
