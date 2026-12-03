@@ -5,6 +5,7 @@ add_library(pwbench_modules
     pbkdf2_sha256.cpp
     bcrypt.cpp
     wordlist.cpp
+    bruteforce.cpp
 )
 add_library(pwbench::modules ALIAS pwbench_modules)
 target_link_libraries(pwbench_modules

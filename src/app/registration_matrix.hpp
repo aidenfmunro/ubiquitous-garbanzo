@@ -1,6 +1,7 @@
 #ifndef PWBENCH_APP_REGISTRATION_MATRIX_HPP
 #define PWBENCH_APP_REGISTRATION_MATRIX_HPP
 
+#include "pwbench/modules/bruteforce.hpp"
 #include "pwbench/modules/wordlist.hpp"
 #include "pwbench/registry.hpp"
 
@@ -9,7 +10,12 @@ namespace pwbench::app::detail {
 template <class... Modules>
 struct ModuleList {};
 
-using Strategies = ModuleList<WordlistModule>;
+// clang-format off
+using Strategies = ModuleList<
+    WordlistModule,
+    BruteforceModule
+>;
+// clang-format on
 
 template <class Algorithm, class... Strategies, class RegisterPair>
 void register_strategies(Registry& registry, ModuleList<Strategies...>,
