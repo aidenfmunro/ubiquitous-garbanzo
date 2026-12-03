@@ -11,8 +11,15 @@
 namespace pwbench::app {
 
 Registry make_registry() {
-    using CpuModules = detail::ModuleList<Md5Module, Sha256Module, Argon2idModule,
-                                          Pbkdf2Sha256Module, BcryptModule>;
+    // clang-format off
+    using CpuModules = detail::ModuleList<
+        Md5Module,
+        Sha256Module,
+        Argon2idModule,
+        Pbkdf2Sha256Module,
+        BcryptModule
+    >;
+    // clang-format on
     Registry registry;
     detail::register_matrix(
         registry, CpuModules{},

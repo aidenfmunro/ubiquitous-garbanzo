@@ -11,8 +11,15 @@
 namespace pwbench::app {
 
 void register_cuda_matrix(Registry& registry) {
-    using CudaModules = detail::ModuleList<Md5CudaModule, Sha256CudaModule, Argon2idCudaModule,
-                                           Pbkdf2Sha256CudaModule, BcryptCudaModule>;
+    // clang-format off
+    using CudaModules = detail::ModuleList<
+        Md5CudaModule,
+        Sha256CudaModule,
+        Argon2idCudaModule,
+        Pbkdf2Sha256CudaModule,
+        BcryptCudaModule
+    >;
+    // clang-format on
     detail::register_matrix(registry, CudaModules{},
                             []<class Algorithm, class Strategy>(Registry& r) {
                                 register_cuda<Algorithm, Strategy>(r);
