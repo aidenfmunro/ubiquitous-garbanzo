@@ -7,9 +7,14 @@
 
 ## Сборка
 
-Требуются CMake ≥ 3.24, компилятор C++20, libargon2 и OpenSSL Crypto с
-заголовками. На Debian и Ubuntu пакеты библиотек называются `libargon2-dev`
-и `libssl-dev`. CPU-сборка не требует CUDA Toolkit или GPU.
+**Общие требования:**
+
+- CMake ≥ 3.24
+- Компилятор с поддержкой C++20
+- libargon2 с заголовками (`libargon2-dev` в Debian и Ubuntu)
+- OpenSSL Crypto с заголовками (`libssl-dev` в Debian и Ubuntu)
+
+### CPU
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -17,9 +22,17 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-Для CUDA нужны Toolkit с поддержкой CUDA C++20 и совместимый host-компилятор;
-для запуска — NVIDIA GPU с драйвером. В примере `120` — архитектура RTX 5070.
-Для другой GPU укажите её compute capability без точки.
+### CUDA
+
+**Дополнительные требования:**
+
+- CUDA Toolkit с поддержкой C++20
+- Совместимый хост-компилятор
+- NVIDIA GPU для запуска
+- Драйвер NVIDIA для запуска
+
+В примере `120` — архитектура RTX 5070. Для другой GPU укажите её compute
+capability без точки.
 
 ```bash
 cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release \
