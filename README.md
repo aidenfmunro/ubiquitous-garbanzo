@@ -731,7 +731,8 @@ compute-sanitizer --tool synccheck --error-exitcode 99 \
 
 ## Запуск bcrypt на CPU и CUDA
 
-Модуль bcrypt включается через `PWBENCH_ENABLE_BCRYPT`; libxcrypt не требуется.
+CPU-реализация bcrypt входит в обычную сборку; libxcrypt не требуется.
+CUDA-реализация включается через `PWBENCH_ENABLE_CUDA`.
 `Bcrypt::hash` вычисляет bcrypt версии `$2b$` на CPU. Вход — 0–72 байта,
 включая NUL, и соль длиной 16 байт. Более длинный вход отвергается без усечения.
 Комбинация `bcrypt/wordlist` измеряет хеширование всех строк через общие
@@ -744,7 +745,7 @@ CLI выводит `status: exhausted` и возвращает код 1.
 логарифмическую стоимость (4–31, по умолчанию 12).
 
 ```bash
-cmake -S . -B build -DPWBENCH_ENABLE_BCRYPT=ON
+cmake -S . -B build
 cmake --build build --target pwbench
 printf 'alpha\nbeta\ngamma\n' > build/bcrypt-inputs.txt
 ./build/src/app/pwbench --algorithm bcrypt --strategy wordlist --backend cpu \
@@ -761,7 +762,7 @@ CUDA обрабатывает батч на GPU; индивидуальные х
 
 ```bash
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DPWBENCH_ENABLE_BCRYPT=ON -DPWBENCH_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
+  -DPWBENCH_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
 cmake --build build-cuda --target pwbench
 ./build-cuda/src/app/pwbench --algorithm bcrypt --strategy wordlist --backend cuda \
   --password example --wordlist build/bcrypt-inputs.txt --batch-size 2 --cost 4

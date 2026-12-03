@@ -466,7 +466,6 @@ TEST(Pbkdf2Sha256CliTest, RejectsInvalidIterations) {
     expects(result, 2, "PBKDF2 iterations must be in range 1..INT_MAX");
 }
 
-#ifdef PWBENCH_ENABLE_BCRYPT
 TEST(BcryptCliTest, BenchmarksWordlistOnCpu) {
     TempDirectory directory;
     const auto words = directory.write("inputs.txt", "alpha\nreference\n\n");
@@ -508,10 +507,7 @@ TEST_F(BcryptCudaCliTest, BenchmarksWordlistOnCuda) {
     expects(result, 1, "backend: cuda\ntarget_hash: $2b$04$");
     expects(result, 1, "status: exhausted\nchecks: 3\n");
 }
-#endif
-#endif
 
-#ifdef PWBENCH_ENABLE_CUDA
 TEST(Pbkdf2Sha256CliTest, RegistersCudaAndValidatesBeforeDeviceAccess) {
     TempDirectory directory;
     const auto help = invoke(directory, {"--algorithm", "pbkdf2-sha256", "--help"});
