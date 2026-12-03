@@ -12,7 +12,9 @@
 #endif
 
 #ifdef PWBENCH_ENABLE_CUDA
+#include "pwbench/modules/argon2id.cuh"
 #include "pwbench/modules/md5.cuh"
+#include "pwbench/modules/pbkdf2_sha256.cuh"
 #include "pwbench/modules/sha256.cuh"
 #endif
 
@@ -27,6 +29,8 @@ Registry make_registry() {
 #ifdef PWBENCH_ENABLE_CUDA
     register_cuda<Md5CudaModule, WordlistModule>(registry);
     register_cuda<Sha256CudaModule, WordlistModule>(registry);
+    register_cuda<Argon2idCudaModule, WordlistModule>(registry);
+    register_cuda<Pbkdf2Sha256CudaModule, WordlistModule>(registry);
 #endif
 #ifdef PWBENCH_ENABLE_BCRYPT
     register_bcrypt(registry);

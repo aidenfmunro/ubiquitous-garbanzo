@@ -354,12 +354,90 @@ TEST_F(Argon2idCliTest, FindsPasswordWithMultipleThreads) {
             0, "candidate: \"bench-fixture\"");
 }
 
+#ifndef PWBENCH_ENABLE_CUDA
 TEST_F(Argon2idCliTest, RejectsUnsupportedCudaCombination) {
     const auto result = invoke(directory, {"--algorithm", "argon2id", "--strategy", "wordlist",
                                            "--backend", "cuda", "--password", "password"});
     expects(result, 2, "unsupported combination");
     EXPECT_EQ(result.output.find("target_hash:"), std::string::npos);
 }
+
+#endif
+
+TEST_F(Argon2idCliTest, RejectsCudaWorkspaceForCpu) {
+    expects(run({"--algorithm", "argon2id", "--password", "bench-fixture", "--workspace-mib", "1"}),
+            2, "unknown argument for selected combination: --workspace-mib");
+}
+
+#ifdef PWBENCH_ENABLE_CUDA
+TEST_F(Argon2idCliTest, ShowsCudaWorkspaceAndRejectsInvalidBudgetWithoutDevice) {
+    const auto help = invoke(directory, {"--algorithm", "argon2id", "--backend", "cuda", "--help"});
+    expects(help, 0, "--workspace-mib N");
+    EXPECT_NE(help.output.find("--memory-kib N"), std::string::npos);
+    EXPECT_NE(help.output.find("--batch-size N"), std::string::npos);
+    EXPECT_EQ(help.output.find("--threads N"), std::string::npos);
+    EXPECT_EQ(help.output.find("target_hash:"), std::string::npos);
+    const auto invalid =
+        invoke(directory, {"--algorithm", "argon2id", "--strategy", "wordlist", "--backend", "cuda",
+                           "--password", "password", "--workspace-mib", "0"});
+    expects(invalid, 2, "--workspace-mib must be a positive integer");
+    EXPECT_EQ(invalid.output.find("target_hash:"), std::string::npos);
+}
+
+class Argon2idCudaCliTest : public fixtures::CudaTest {
+protected:
+    TempDirectory directory;
+    const std::string words =
+        directory.write("words.txt", "another-fixture\nbench-fixture\nlast\n").string();
+
+    Invocation run(std::string password, std::initializer_list<std::string> extra = {}) {
+        std::vector<std::string> arguments{
+            "--algorithm",  "argon2id", "--strategy",   "wordlist",
+            "--backend",    "cuda",     "--password",   std::move(password),
+            "--wordlist",   words,      "--memory-kib", "16",
+            "--iterations", "1",        "--lanes",      "1"};
+        arguments.insert(arguments.end(), extra);
+        return invoke(directory, std::move(arguments));
+    }
+};
+
+TEST_F(Argon2idCudaCliTest, FindsPasswordAndPrintsKnownPhcString) {
+    const auto result = run("bench-fixture");
+    expects(result, 0,
+            "target_hash: $argon2id$v=19$m=16,t=1,p=1$cHdiZW5jaC1hcmdvbjJpZA"
+            "$MV5AkayZpGl+DVUrqW9A7X3cN0W4LtlznnWUE8nS4Ks\n"
+            "status: found\ncandidate: \"bench-fixture\"\nchecks: 3\n");
+    EXPECT_NE(result.output.find("backend: cuda"), std::string::npos);
+}
+
+TEST_F(Argon2idCudaCliTest, HonorsBatchAndByteLimitsAndExhaustsSource) {
+    expects(run("bench-fixture", {"--batch-size", "2"}), 0, "checks: 2\n");
+    expects(run("bench-fixture", {"--batch-bytes", "1"}), 0, "checks: 2\n");
+    expects(run("missing-fixture", {"--workspace-mib", "1"}), 1, "status: exhausted\nchecks: 3\n");
+    directory.write("words.txt", "\nanother-fixture\n");
+    expects(run(""), 0, "candidate: \"\"\nchecks: 2\n");
+    directory.write("words.txt", "");
+    expects(run("bench-fixture"), 1, "checks: 0\n");
+}
+
+TEST_F(Argon2idCudaCliTest, ReportsInsufficientWorkspaceWithoutChangingCosts) {
+    const auto result = invoke(directory, {"--algorithm", "argon2id", "--strategy", "wordlist",
+                                           "--backend", "cuda", "--password", "bench-fixture",
+                                           "--wordlist", words, "--workspace-mib", "64"});
+    expects(result, 2, "Argon2id CUDA workspace is too small for one candidate");
+    EXPECT_NE(result.output.find("$argon2id$v=19$m=65536,t=3,p=1$"), std::string::npos);
+    EXPECT_NE(result.output.find("checks: 0\n"), std::string::npos);
+}
+
+TEST_F(Argon2idCudaCliTest, UnavailableDeviceDoesNotFallBackToCpu) {
+    int count{};
+    ASSERT_EQ(cudaGetDeviceCount(&count), cudaSuccess);
+    const auto result = run("bench-fixture", {"--device", std::to_string(count)});
+    expects(result, 2, "cudaSetDevice");
+    EXPECT_NE(result.output.find("checks: 0\n"), std::string::npos);
+    EXPECT_EQ(result.output.find("backend: cpu"), std::string::npos);
+}
+#endif
 
 TEST_F(Argon2idCliTest, ShowsOptionsRegisteredForArgon2id) {
     const auto result = invoke(directory, {"--algorithm", "argon2id", "--help"});
@@ -426,6 +504,21 @@ TEST_F(BcryptCudaCliTest, RunsFixtureOnCuda) {
     expects(result, 0, "status: found\ncandidate: \"pwbench-bcrypt\"\nchecks: 1\n");
 }
 #endif
+#endif
+
+#ifdef PWBENCH_ENABLE_CUDA
+TEST(Pbkdf2Sha256CliTest, RegistersCudaAndValidatesBeforeDeviceAccess) {
+    TempDirectory directory;
+    const auto help = invoke(directory, {"--algorithm", "pbkdf2-sha256", "--help"});
+    EXPECT_EQ(help.code, 0) << help.errors;
+    EXPECT_NE(help.output.find("--backend cuda"), std::string::npos);
+    EXPECT_NE(help.output.find("--iterations N"), std::string::npos);
+
+    const auto invalid =
+        invoke(directory, {"--algorithm", "pbkdf2-sha256", "--strategy", "wordlist", "--backend",
+                           "cuda", "--password", "password", "--iterations", "2147483648"});
+    expects(invalid, 2, "PBKDF2 iterations must be in range 1..INT_MAX");
+}
 #endif
 
 }
