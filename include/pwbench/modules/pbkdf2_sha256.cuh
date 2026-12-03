@@ -3,12 +3,13 @@
 
 #include "pwbench/algorithms/pbkdf2_sha256.impl.cuh"
 #include "pwbench/cuda_module.hpp"
+#include "pwbench/modules/pbkdf2_sha256.hpp"
 
 namespace pwbench {
 
 struct Pbkdf2Sha256CudaModule {
     using algorithm_type = Pbkdf2Sha256Cuda;
-    static constexpr std::string_view id = "pbkdf2-sha256";
+    static constexpr std::string_view id = Pbkdf2Sha256Module::id;
 
     static std::vector<OptionSpec> options();
     static PreparedCudaAlgorithm<Pbkdf2Sha256Cuda> prepare(CandidateView password,

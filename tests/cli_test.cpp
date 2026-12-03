@@ -15,6 +15,8 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -154,6 +156,48 @@ TEST_F(Md5CliTest, ShowsHelpOnRequest) {
     const auto result = invoke(directory, {"--help"});
     EXPECT_EQ(result.code, 0) << result.errors;
     EXPECT_NE(result.output.find("Usage: pwbench"), std::string::npos) << result.output;
+}
+
+TEST(CliMatrixTest, ListsEachSupportedCombinationExactlyOnce) {
+    TempDirectory directory;
+    const auto help = invoke(directory, {"--help"});
+    ASSERT_EQ(help.code, 0) << help.errors;
+    std::set<std::string> seen;
+    std::istringstream output(help.output);
+    for (std::string line; std::getline(output, line);) {
+        if (line.starts_with("  --algorithm ")) {
+            EXPECT_TRUE(seen.insert(line).second) << line;
+        }
+    }
+
+    std::set<std::string> expected;
+    for (const std::string_view algorithm :
+         {"md5", "sha256", "argon2id", "pbkdf2-sha256", "bcrypt"}) {
+        const auto prefix =
+            "  --algorithm " + std::string(algorithm) + " --strategy wordlist --backend ";
+        expected.insert(prefix + "cpu");
+#ifdef PWBENCH_ENABLE_CUDA
+        expected.insert(prefix + "cuda");
+#endif
+    }
+    EXPECT_EQ(seen, expected);
+}
+
+TEST(CliMatrixTest, ComposesOptionsForTheSelectedBackend) {
+    TempDirectory directory;
+    const auto check = [&](std::string backend, std::string_view option, std::string_view other) {
+        const auto help = invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist",
+                                             "--backend", backend, "--help"});
+        expects(help, 0, "--cost N");
+        EXPECT_NE(help.output.find("--wordlist PATH"), std::string::npos);
+        EXPECT_NE(help.output.find(option), std::string::npos);
+        EXPECT_EQ(help.output.find(other), std::string::npos);
+        EXPECT_EQ(help.output.find("target_hash:"), std::string::npos);
+    };
+    check("cpu", "--threads N", "--batch-size N");
+#ifdef PWBENCH_ENABLE_CUDA
+    check("cuda", "--batch-size N", "--threads N");
+#endif
 }
 
 TEST_F(Md5CliTest, ShowsHelpWithoutArguments) {
