@@ -35,6 +35,8 @@ foreach(suite IN ITEMS app modules md5 sha256 argon2id pbkdf2_sha256)
     pwbench_add_test(${suite} 30 pwbench::${suite})
 endforeach()
 
+pwbench_add_test(bcrypt 10 pwbench::bcrypt)
+pwbench_add_test(bcrypt_modules 10 pwbench::modules)
 pwbench_add_test(bruteforce_modules 30 pwbench::modules)
 
 pwbench_add_test(cli 10)
@@ -64,6 +66,10 @@ if(PWBENCH_ENABLE_CUDA)
     pwbench_add_test(sha256_cuda 60 pwbench::sha256_cuda)
     pwbench_add_test(pbkdf2_sha256_cuda 60 pwbench::pbkdf2_sha256_cuda)
     pwbench_add_test(argon2id_cuda 60 pwbench::argon2id_cuda pwbench::argon2id)
+    pwbench_add_test(bcrypt_cuda 30 pwbench::bcrypt_cuda)
+    target_sources(bcrypt_cuda_test PRIVATE bcrypt_cuda_vectors.cu)
+    target_include_directories(bcrypt_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}/src/bcrypt")
+    set_target_properties(bcrypt_cuda_test PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
     pwbench_add_test(cuda_modules 60
         pwbench::modules
         pwbench_cuda_test_fixtures

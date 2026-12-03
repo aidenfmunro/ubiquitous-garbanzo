@@ -519,7 +519,48 @@ TEST(Pbkdf2Sha256CliTest, RejectsInvalidIterations) {
     expects(result, 2, "PBKDF2 iterations must be in range 1..INT_MAX");
 }
 
+TEST(BcryptCliTest, BenchmarksWordlistOnCpu) {
+    TempDirectory directory;
+    const auto words = directory.write("inputs.txt", "alpha\nreference\n\n");
+    const auto result =
+        invoke(directory,
+               {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cpu", "--password",
+                "reference", "--wordlist", words.string(), "--threads", "2", "--cost", "4"});
+    expects(result, 1, "target_hash: $2b$04$");
+    expects(result, 1, "status: exhausted\nchecks: 3\n");
+}
+
+TEST(BcryptCliTest, RejectsInvalidCost) {
+    TempDirectory directory;
+    const auto result =
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cpu",
+                           "--password", "reference", "--cost", "32"});
+    expects(result, 2, "bcrypt cost must be an integer from 4 to 31");
+}
+
+TEST(BcryptCliTest, RejectsOversizedWord) {
+    TempDirectory directory;
+    const auto words = directory.write("inputs.txt", std::string(73, 'x') + '\n');
+    const auto result =
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cpu",
+                           "--password", "reference", "--wordlist", words.string(), "--cost", "4"});
+    expects(result, 2, "bcrypt password exceeds 72 bytes");
+}
+
 #ifdef PWBENCH_ENABLE_CUDA
+using BcryptCudaCliTest = fixtures::CudaTest;
+
+TEST_F(BcryptCudaCliTest, BenchmarksWordlistOnCuda) {
+    TempDirectory directory;
+    const auto words = directory.write("inputs.txt", "alpha\nreference\n\n");
+    const auto result =
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cuda",
+                           "--password", "reference", "--wordlist", words.string(), "--batch-size",
+                           "2", "--cost", "4"});
+    expects(result, 1, "backend: cuda\ntarget_hash: $2b$04$");
+    expects(result, 1, "status: exhausted\nchecks: 3\n");
+}
+
 TEST(Pbkdf2Sha256CliTest, RegistersCudaAndValidatesBeforeDeviceAccess) {
     TempDirectory directory;
     const auto help = invoke(directory, {"--algorithm", "pbkdf2-sha256", "--help"});
