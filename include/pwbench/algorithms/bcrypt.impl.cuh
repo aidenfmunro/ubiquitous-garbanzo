@@ -22,6 +22,7 @@ public:
     private:
         target_type parameters_;
         std::size_t batch_size_{};
+        std::size_t packed_min_count_{};
         CudaBuffer<unsigned> result_;
         unsigned invalid_{};
     };

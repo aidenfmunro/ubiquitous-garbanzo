@@ -74,54 +74,58 @@ PWBENCH_BCRYPT_ROUND void set_password(Inputs& input, const Byte* password, std:
     }
 }
 
+template <unsigned Stride>
 PWBENCH_BCRYPT_ROUND Word substitute(const Word* state, Word word) {
-    const Word* boxes = state + p_words;
-    return ((boxes[word >> 24] + boxes[256 + ((word >> 16) & 255U)]) ^
-            boxes[512 + ((word >> 8) & 255U)]) +
-           boxes[768 + (word & 255U)];
+    const Word* boxes = state + p_words * Stride;
+    return ((boxes[(word >> 24) * Stride] + boxes[(256 + ((word >> 16) & 255U)) * Stride]) ^
+            boxes[(512 + ((word >> 8) & 255U)) * Stride]) +
+           boxes[(768 + (word & 255U)) * Stride];
 }
 
+template <unsigned Stride>
 PWBENCH_BCRYPT_ROUND void encrypt(const Word* state, Word& left, Word& right) {
     left ^= state[0];
     for (std::size_t i = 1; i < p_words - 1; i += 2) {
-        right ^= substitute(state, left) ^ state[i];
-        left ^= substitute(state, right) ^ state[i + 1];
+        right ^= substitute<Stride>(state, left) ^ state[i * Stride];
+        left ^= substitute<Stride>(state, right) ^ state[(i + 1) * Stride];
     }
-    const Word encrypted_left = right ^ state[p_words - 1];
+    const Word encrypted_left = right ^ state[(p_words - 1) * Stride];
     right = left;
     left = encrypted_left;
 }
 
+template <unsigned Stride>
 PWBENCH_BCRYPT_ROUND void expand(Word* state, const Words<p_words>& key, const Words<4>& salt) {
     for (std::size_t i = 0; i < p_words; ++i) {
-        state[i] ^= key.values[i];
+        state[i * Stride] ^= key.values[i];
     }
     Word left = 0;
     Word right = 0;
     for (std::size_t i = 0; i < state_words; i += 2) {
         left ^= salt.values[i % 4];
         right ^= salt.values[(i + 1) % 4];
-        encrypt(state, left, right);
-        state[i] = left;
-        state[i + 1] = right;
+        encrypt<Stride>(state, left, right);
+        state[i * Stride] = left;
+        state[(i + 1) * Stride] = right;
     }
 }
 
+template <unsigned Stride = 1>
 PWBENCH_BCRYPT_ROUND void derive(Word* state, Inputs& input, unsigned cost,
                                  std::uint8_t* checksum) {
     for (std::size_t i = 0; i < state_words; ++i) {
-        state[i] = detail::blowfish_initial_state[i];
+        state[i * Stride] = detail::blowfish_initial_state[i];
     }
-    expand(state, input.password, input.salt);
+    expand<Stride>(state, input.password, input.salt);
     constexpr Words<4> zero_salt{};
     const Word rounds = Word{1} << cost;
     for (Word round = 0; round < rounds; ++round) {
-        expand(state, input.password, zero_salt);
-        expand(state, input.repeated_salt, zero_salt);
+        expand<Stride>(state, input.password, zero_salt);
+        expand<Stride>(state, input.repeated_salt, zero_salt);
     }
     for (unsigned round = 0; round < 64; ++round) {
         for (std::size_t i = 0; i < 6; i += 2) {
-            encrypt(state, input.ciphertext.values[i], input.ciphertext.values[i + 1]);
+            encrypt<Stride>(state, input.ciphertext.values[i], input.ciphertext.values[i + 1]);
         }
     }
     for (std::size_t i = 0; i < checksum_bytes; ++i) {

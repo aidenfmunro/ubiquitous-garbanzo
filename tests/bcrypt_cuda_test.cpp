@@ -6,7 +6,7 @@
 
 #include <chrono>
 
-std::string bcrypt_cuda_known_checksum();
+std::array<std::string, 4> bcrypt_cuda_known_checksums(bool packed);
 
 namespace {
 
@@ -14,8 +14,12 @@ using namespace pwbench;
 using namespace std::chrono_literals;
 using BcryptCudaTest = fixtures::CudaTest;
 
-TEST_F(BcryptCudaTest, MatchesIndependentBinaryVector) {
-    EXPECT_EQ(bcrypt_cuda_known_checksum(), ".NgGJ4UNg//GjvSYKmtle7GQ/7ZoHXi");
+TEST_F(BcryptCudaTest, MatchesIndependentVectorsInBothLayouts) {
+    const std::array<std::string, 4> expected{
+        ".NgGJ4UNg//GjvSYKmtle7GQ/7ZoHXi", "NJKmGlnCwnYtEo0kyJc1Yk4txAINTfm",
+        "SgBBXWIDTKBjf/bVJqAm.dCQ9aUSyi.", "22nFSR3LRClpf3FJoeFdkIy.WR9aGZ6"};
+    EXPECT_EQ(bcrypt_cuda_known_checksums(false), expected);
+    EXPECT_EQ(bcrypt_cuda_known_checksums(true), expected);
 }
 
 TEST_F(BcryptCudaTest, ExhaustsSeveralBatchesWithoutMatching) {
@@ -44,6 +48,32 @@ TEST_F(BcryptCudaTest, RejectsOversizedInputWithoutConfirmingFailedBatch) {
     EXPECT_EQ(result.error, "bcrypt password exceeds 72 bytes");
     EXPECT_EQ(result.checks, 1U);
     EXPECT_FALSE(result.candidate);
+}
+
+TEST_F(BcryptCudaTest, HandlesPartialPackedBlock) {
+    const CudaContext context(0);
+    const auto sm = static_cast<std::size_t>(context.properties().multiProcessorCount);
+    // Four blocks of four hashes per SM, plus a partial last block.
+    const auto count = sm * 16 + 1;
+    std::string input;
+    for (std::size_t i = 0; i < count; ++i) {
+        input += "word\n";
+    }
+    TempDirectory directory;
+    const auto path = directory.write("inputs.txt", input);
+    WordlistStrategy words(path);
+    const auto result = CudaExecutor::run(BcryptCuda{}, {{}, 4}, words, {}, {.batch_size = count});
+    ASSERT_EQ(result.reason, StopReason::exhausted) << result.error;
+    EXPECT_EQ(result.checks, count);
+    EXPECT_FALSE(result.candidate);
+
+    input.replace(input.size() - 5, 4, std::string(73, 'x'));
+    const auto bad_path = directory.write("oversized.txt", input);
+    WordlistStrategy bad_words(bad_path);
+    const auto bad = CudaExecutor::run(BcryptCuda{}, {{}, 4}, bad_words, {}, {.batch_size = count});
+    EXPECT_EQ(bad.reason, StopReason::error);
+    EXPECT_EQ(bad.error, "bcrypt password exceeds 72 bytes");
+    EXPECT_EQ(bad.checks, 0U);
 }
 
 TEST(BcryptCudaLimits, ZeroLimitsBypassDeviceAccess) {
