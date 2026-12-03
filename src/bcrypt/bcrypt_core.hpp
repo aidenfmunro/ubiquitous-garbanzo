@@ -13,7 +13,7 @@ namespace {
 using Word = std::uint32_t;
 constexpr std::size_t p_words = 18;
 constexpr std::size_t state_words = 1042;
-constexpr std::size_t checksum_bytes = 23;
+constexpr std::size_t checksum_bytes = Bcrypt::digest_type{}.size();
 static_assert(sizeof(detail::blowfish_initial_state) == state_words * sizeof(Word));
 
 template <std::size_t Count>
@@ -38,17 +38,12 @@ struct Inputs {
     Words<6> ciphertext;
 };
 
-constexpr Inputs inputs(std::string_view password, const Bcrypt::salt_type& salt) {
-    if (password.size() > 72) {
-        throw std::invalid_argument("bcrypt password exceeds 72 bytes");
-    }
+constexpr Inputs inputs(const Bcrypt::salt_type& salt) {
     constexpr std::string_view text = "OrpheanBeholderScryDoubt";
-    const auto password_at = [&](std::size_t i) {
-        return i == password.size() ? '\0' : password[i];
-    };
     const auto salt_at = [&](std::size_t i) { return salt[i]; };
-    return {cyclic_words<p_words>(password.size() + 1, password_at),
-            cyclic_words<p_words>(salt.size(), salt_at), cyclic_words<4>(salt.size(), salt_at),
+    return {{},
+            cyclic_words<p_words>(salt.size(), salt_at),
+            cyclic_words<4>(salt.size(), salt_at),
             cyclic_words<6>(text.size(), [&](std::size_t i) { return text[i]; })};
 }
 
@@ -63,6 +58,21 @@ inline void validate_cost(unsigned cost) {
 #else
 #define PWBENCH_BCRYPT_ROUND inline
 #endif
+
+PWBENCH_BCRYPT_ROUND void set_password(Inputs& input, const Byte* password, std::size_t size) {
+    std::size_t offset = 0;
+    for (auto& word : input.password.values) {
+        word = 0;
+        for (unsigned byte = 0; byte < 4; ++byte) {
+            word <<= 8;
+            if (offset == size) {
+                offset = 0;
+            } else {
+                word |= password[offset++];
+            }
+        }
+    }
+}
 
 PWBENCH_BCRYPT_ROUND Word substitute(const Word* state, Word word) {
     const Word* boxes = state + p_words;
@@ -118,6 +128,13 @@ PWBENCH_BCRYPT_ROUND void derive(Word* state, Inputs& input, unsigned cost,
         checksum[i] =
             static_cast<std::uint8_t>(input.ciphertext.values[i / 4] >> (24 - 8 * (i % 4)));
     }
+}
+PWBENCH_BCRYPT_ROUND Word fold_checksum(const Byte* checksum) {
+    Word fold = 0;
+    for (std::size_t i = 0; i < checksum_bytes; ++i) {
+        fold = (fold * 33U) ^ checksum[i];
+    }
+    return fold;
 }
 #undef PWBENCH_BCRYPT_ROUND
 

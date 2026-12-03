@@ -467,41 +467,46 @@ TEST(Pbkdf2Sha256CliTest, RejectsInvalidIterations) {
 }
 
 #ifdef PWBENCH_ENABLE_BCRYPT
-TEST(BcryptCliTest, RunsFixtureOnCpu) {
+TEST(BcryptCliTest, BenchmarksWordlistOnCpu) {
     TempDirectory directory;
+    const auto words = directory.write("inputs.txt", "alpha\nreference\n\n");
     const auto result =
-        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cpu",
-                           "--password", "pwbench-bcrypt", "--cost", "4"});
-    expects(result, 0, "target_hash: $2b$04$");
-    expects(result, 0, "status: found\ncandidate: \"pwbench-bcrypt\"\nchecks: 1\n");
+        invoke(directory,
+               {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cpu", "--password",
+                "reference", "--wordlist", words.string(), "--threads", "2", "--cost", "4"});
+    expects(result, 1, "target_hash: $2b$04$");
+    expects(result, 1, "status: exhausted\nchecks: 3\n");
 }
 
 TEST(BcryptCliTest, RejectsInvalidCost) {
     TempDirectory directory;
     const auto result =
-        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cpu",
-                           "--password", "pwbench-bcrypt", "--cost", "32"});
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cpu",
+                           "--password", "reference", "--cost", "32"});
     expects(result, 2, "bcrypt cost must be an integer from 4 to 31");
 }
 
-TEST(BcryptCliTest, RequiresTheBuiltInFixture) {
+TEST(BcryptCliTest, RejectsOversizedWord) {
     TempDirectory directory;
+    const auto words = directory.write("inputs.txt", std::string(73, 'x') + '\n');
     const auto result =
-        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cpu",
-                           "--password", "other", "--cost", "4"});
-    expects(result, 2, "the bcrypt fixture requires --password pwbench-bcrypt");
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cpu",
+                           "--password", "reference", "--wordlist", words.string(), "--cost", "4"});
+    expects(result, 2, "bcrypt password exceeds 72 bytes");
 }
 
 #ifdef PWBENCH_ENABLE_CUDA
 using BcryptCudaCliTest = fixtures::CudaTest;
 
-TEST_F(BcryptCudaCliTest, RunsFixtureOnCuda) {
+TEST_F(BcryptCudaCliTest, BenchmarksWordlistOnCuda) {
     TempDirectory directory;
+    const auto words = directory.write("inputs.txt", "alpha\nreference\n\n");
     const auto result =
-        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "fixture", "--backend", "cuda",
-                           "--password", "pwbench-bcrypt", "--cost", "4", "--device", "0"});
-    expects(result, 0, "backend: cuda\ntarget_hash: $2b$04$");
-    expects(result, 0, "status: found\ncandidate: \"pwbench-bcrypt\"\nchecks: 1\n");
+        invoke(directory, {"--algorithm", "bcrypt", "--strategy", "wordlist", "--backend", "cuda",
+                           "--password", "reference", "--wordlist", words.string(), "--batch-size",
+                           "2", "--cost", "4"});
+    expects(result, 1, "backend: cuda\ntarget_hash: $2b$04$");
+    expects(result, 1, "status: exhausted\nchecks: 3\n");
 }
 #endif
 #endif

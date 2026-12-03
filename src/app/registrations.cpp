@@ -16,6 +16,9 @@
 #include "pwbench/modules/md5.cuh"
 #include "pwbench/modules/pbkdf2_sha256.cuh"
 #include "pwbench/modules/sha256.cuh"
+#ifdef PWBENCH_ENABLE_BCRYPT
+#include "pwbench/modules/bcrypt.cuh"
+#endif
 #endif
 
 namespace pwbench::app {
@@ -33,7 +36,10 @@ Registry make_registry() {
     register_cuda<Pbkdf2Sha256CudaModule, WordlistModule>(registry);
 #endif
 #ifdef PWBENCH_ENABLE_BCRYPT
-    register_bcrypt(registry);
+    register_cpu<BcryptModule, WordlistModule>(registry);
+#ifdef PWBENCH_ENABLE_CUDA
+    register_cuda<BcryptCudaModule, WordlistModule>(registry);
+#endif
 #endif
     return registry;
 }

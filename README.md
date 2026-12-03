@@ -734,30 +734,32 @@ compute-sanitizer --tool synccheck --error-exitcode 99 \
 Модуль bcrypt включается через `PWBENCH_ENABLE_BCRYPT`; libxcrypt не требуется.
 `Bcrypt::hash` вычисляет bcrypt версии `$2b$` на CPU. Вход — 0–72 байта,
 включая NUL, и соль длиной 16 байт. Более длинный вход отвергается без усечения.
-В CLI для bcrypt доступна только `fixture`: одна строка `pwbench-bcrypt` с
-фиксированной солью. `--cost` задаёт логарифмическую стоимость (4–31,
-по умолчанию 12).
+Комбинация `bcrypt/wordlist` измеряет хеширование всех строк через общие
+CPU/CUDA-исполнители. Она не ищет совпадения. `--password` задаёт контрольный
+вход: его хеш отображается в `target_hash`, вычисляется вне замера и не участвует
+в обработке словаря. `checks` — число обработанных строк. По исчерпании словаря
+CLI выводит `status: exhausted` и возвращает код 1.
+
+Соль в CLI фиксированная, только для воспроизводимости замеров. `--cost` задаёт
+логарифмическую стоимость (4–31, по умолчанию 12).
 
 ```bash
 cmake -S . -B build -DPWBENCH_ENABLE_BCRYPT=ON
 cmake --build build --target pwbench
-./build/src/app/pwbench --algorithm bcrypt --strategy fixture --backend cpu \
-  --password pwbench-bcrypt --cost 12
+printf 'alpha\nbeta\ngamma\n' > build/bcrypt-inputs.txt
+./build/src/app/pwbench --algorithm bcrypt --strategy wordlist --backend cpu \
+  --password example --wordlist build/bcrypt-inputs.txt --threads 2 --cost 4
 ```
 
-На CUDA один поток GPU вычисляет хеш той же строки. Хост сравнивает его с
-CPU-эталоном, подготовленным до замера. `elapsed_ns` включает инициализацию CUDA,
-запуск ядра и чтение результата, а не только время на GPU. `--device` задаёт индекс
-устройства (по умолчанию 0).
-
-В C++ API отрицательный `time_limit` даёт `error`, даже если `max_checks = 0`.
-При истёкшем дедлайне до запуска ядра результат — `time_limit`, `checks = 0`.
-Уже запущенное вычисление не прерывается.
+CUDA обрабатывает батч на GPU; индивидуальные хеши не выгружаются. Строка длиной
+более 72 байт даёт ошибку на обоих backend. CUDA не засчитывает неудачный батч.
+Лимиты C++ API и замер времени работают как у остальных комбинаций: уже
+запущенное вычисление не прерывается.
 
 ```bash
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DPWBENCH_ENABLE_BCRYPT=ON -DPWBENCH_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
 cmake --build build-cuda --target pwbench
-./build-cuda/src/app/pwbench --algorithm bcrypt --strategy fixture --backend cuda \
-  --password pwbench-bcrypt --cost 12 --device 0
+./build-cuda/src/app/pwbench --algorithm bcrypt --strategy wordlist --backend cuda \
+  --password example --wordlist build/bcrypt-inputs.txt --batch-size 2 --cost 4
 ```

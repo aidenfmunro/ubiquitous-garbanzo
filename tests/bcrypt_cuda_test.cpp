@@ -1,35 +1,64 @@
 #include "cuda_test_support.hpp"
 #include "pwbench/algorithms/bcrypt.impl.cuh"
-#include "pwbench/detail/bcrypt_fixture.hpp"
+#include "pwbench/cuda_executor.hpp"
+#include "pwbench/strategies/wordlist.hpp"
+#include "temp_directory.hpp"
+
+#include <chrono>
+
+std::string bcrypt_cuda_known_checksum();
 
 namespace {
 
+using namespace pwbench;
+using namespace std::chrono_literals;
 using BcryptCudaTest = fixtures::CudaTest;
 
-void check_fixture(unsigned cost, const std::string& expected) {
-    using namespace pwbench;
-    EXPECT_EQ(Bcrypt::hash(detail::bcrypt_password, detail::bcrypt_salt, cost), expected);
-    const auto checksum = bcrypt_cuda_fixture_checksum(cost, 0, [] { return false; });
-    ASSERT_TRUE(checksum);
-    EXPECT_EQ(Bcrypt::make_setting(cost, detail::bcrypt_salt) + *checksum, expected);
+TEST_F(BcryptCudaTest, MatchesIndependentBinaryVector) {
+    EXPECT_EQ(bcrypt_cuda_known_checksum(), ".NgGJ4UNg//GjvSYKmtle7GQ/7ZoHXi");
 }
 
-// pyca/bcrypt 5.0.0, same password and salt as the device fixture.
-TEST_F(BcryptCudaTest, MatchesIndependentFixture) {
-    check_fixture(4, "$2b$04$aFbgXU3hYAzgW1H3aFOfGODjUfL3t2JJnsGh4fgfQ9LsppLDeiSt2");
+TEST_F(BcryptCudaTest, ExhaustsSeveralBatchesWithoutMatching) {
+    TempDirectory directory;
+    auto path =
+        directory.write("inputs.txt", std::string("\na\0b\n", 5) + std::string(72, 'x') + "\nz\n");
+    const Bcrypt::target_type parameters{{}, 4};
+    for (const auto& limits : {RunLimits{}, RunLimits{3, std::nullopt}}) {
+        WordlistStrategy words(path, 3);
+        const auto result = CudaExecutor::run(BcryptCuda{}, parameters, words, limits,
+                                              {.batch_size = 2, .batch_bytes = 4});
+        EXPECT_EQ(result.reason,
+                  limits.max_checks ? StopReason::check_limit : StopReason::exhausted)
+            << result.error;
+        EXPECT_EQ(result.checks, limits.max_checks.value_or(4));
+        EXPECT_FALSE(result.candidate);
+    }
 }
 
-TEST_F(BcryptCudaTest, MatchesIndependentDefaultCostFixture) {
-    check_fixture(12, "$2b$12$aFbgXU3hYAzgW1H3aFOfGOln1xTkOgI9riy.nrwEXBq88.cGyJygm");
+TEST_F(BcryptCudaTest, RejectsOversizedInputWithoutConfirmingFailedBatch) {
+    TempDirectory directory;
+    const auto path = directory.write("inputs.txt", "ok\n" + std::string(73, 'x') + '\n');
+    WordlistStrategy words(path);
+    const auto result = CudaExecutor::run(BcryptCuda{}, {{}, 4}, words, {}, {.batch_size = 1});
+    EXPECT_EQ(result.reason, StopReason::error);
+    EXPECT_EQ(result.error, "bcrypt password exceeds 72 bytes");
+    EXPECT_EQ(result.checks, 1U);
+    EXPECT_FALSE(result.candidate);
 }
 
-TEST_F(BcryptCudaTest, CanStopAfterDeviceSetupBeforeSubmission) {
-    unsigned polls = 0;
-    EXPECT_FALSE(pwbench::bcrypt_cuda_fixture_checksum(4, 0, [&] {
-        ++polls;
-        return true;
-    }));
-    EXPECT_EQ(polls, 1U);
+TEST(BcryptCudaLimits, ZeroLimitsBypassDeviceAccess) {
+    TempDirectory directory;
+    const auto path = directory.write("inputs.txt", "alpha\n");
+    for (const auto& [limit, reason] : {std::pair{RunLimits{0, -1ns}, StopReason::error},
+                                        std::pair{RunLimits{0, 0ns}, StopReason::check_limit},
+                                        std::pair{RunLimits{1, 0ns}, StopReason::time_limit}}) {
+        WordlistStrategy words(path);
+        const auto result =
+            CudaExecutor::run(BcryptCuda{}, {{}, 4}, words, limit, {.device = 2147483647});
+        EXPECT_EQ(result.reason, reason) << result.error;
+        EXPECT_EQ(result.checks, 0U);
+        EXPECT_FALSE(result.candidate);
+    }
 }
 
 }
