@@ -1,4 +1,11 @@
-add_library(pwbench_modules md5.cpp sha256.cpp argon2id.cpp pbkdf2_sha256.cpp wordlist.cpp)
+add_library(pwbench_modules
+    md5.cpp
+    sha256.cpp
+    argon2id.cpp
+    pbkdf2_sha256.cpp
+    bcrypt.cpp
+    wordlist.cpp
+)
 add_library(pwbench::modules ALIAS pwbench_modules)
 target_link_libraries(pwbench_modules
     PUBLIC
@@ -6,6 +13,7 @@ target_link_libraries(pwbench_modules
         pwbench::sha256
         pwbench::argon2id
         pwbench::pbkdf2_sha256
+        pwbench::bcrypt
     PRIVATE
         pwbench::options
 )
@@ -17,6 +25,7 @@ if(PWBENCH_ENABLE_CUDA)
             pwbench::sha256_cuda
             pwbench::argon2id_cuda
             pwbench::pbkdf2_sha256_cuda
+            pwbench::bcrypt_cuda
     )
 endif()
 
