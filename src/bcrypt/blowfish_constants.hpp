@@ -1,5 +1,5 @@
-#ifndef PWBENCH_BLOWFISH_CONSTANTS_CUH
-#define PWBENCH_BLOWFISH_CONSTANTS_CUH
+#ifndef PWBENCH_BLOWFISH_CONSTANTS_HPP
+#define PWBENCH_BLOWFISH_CONSTANTS_HPP
 
 #include <cstdint>
 
@@ -7,7 +7,12 @@ namespace pwbench::detail {
 
 // Blowfish initial state from the fractional hex digits of pi.
 // The 18 P-array words are followed by the four 256-word S-boxes.
-static __device__ __constant__ std::uint32_t blowfish_initial_state[] = {
+#ifdef __CUDACC__
+#define PWBENCH_BLOWFISH_STORAGE __device__ __constant__
+#else
+#define PWBENCH_BLOWFISH_STORAGE constexpr
+#endif
+static PWBENCH_BLOWFISH_STORAGE std::uint32_t blowfish_initial_state[] = {
     0x243f6a88U, 0x85a308d3U, 0x13198a2eU, 0x03707344U, 0xa4093822U, 0x299f31d0U, 0x082efa98U,
     0xec4e6c89U, 0x452821e6U, 0x38d01377U, 0xbe5466cfU, 0x34e90c6cU, 0xc0ac29b7U, 0xc97c50ddU,
     0x3f84d5b5U, 0xb5470917U, 0x9216d5d9U, 0x8979fb1bU, 0xd1310ba6U, 0x98dfb5acU, 0x2ffd72dbU,
@@ -158,6 +163,7 @@ static __device__ __constant__ std::uint32_t blowfish_initial_state[] = {
     0x4cf9aa7eU, 0x1948c25cU, 0x02fb8a8cU, 0x01c36ae4U, 0xd6ebe1f9U, 0x90d4f869U, 0xa65cdea0U,
     0x3f09252dU, 0xc208e69fU, 0xb74e6132U, 0xce77e25bU, 0x578fdfe3U, 0x3ac372e6U,
 };
+#undef PWBENCH_BLOWFISH_STORAGE
 
 }
 

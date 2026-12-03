@@ -731,10 +731,12 @@ compute-sanitizer --tool synccheck --error-exitcode 99 \
 
 ## Запуск bcrypt на CPU и CUDA
 
-Модуль bcrypt включается через `PWBENCH_ENABLE_BCRYPT` и требует пакет разработки
-libxcrypt с поддержкой `$2b$`. Стратегия `fixture` хеширует встроенную строку
-`pwbench-bcrypt` с фиксированной солью. Параметр `--cost` задаёт логарифмическую
-стоимость (4–31, по умолчанию 12).
+Модуль bcrypt включается через `PWBENCH_ENABLE_BCRYPT`; libxcrypt не требуется.
+`Bcrypt::hash` вычисляет bcrypt версии `$2b$` на CPU. Вход — 0–72 байта,
+включая NUL, и соль длиной 16 байт. Более длинный вход отвергается без усечения.
+В CLI для bcrypt доступна только `fixture`: одна строка `pwbench-bcrypt` с
+фиксированной солью. `--cost` задаёт логарифмическую стоимость (4–31,
+по умолчанию 12).
 
 ```bash
 cmake -S . -B build -DPWBENCH_ENABLE_BCRYPT=ON
@@ -743,10 +745,14 @@ cmake --build build --target pwbench
   --password pwbench-bcrypt --cost 12
 ```
 
-На CUDA хеш вычисляется на одном потоке GPU и сравнивается с результатом
-libxcrypt. Подготовка эталона выполняется до замера. `elapsed_ns` включает
-инициализацию CUDA, запуск ядра и чтение результата. `--device` задаёт индекс
+На CUDA один поток GPU вычисляет хеш той же строки. Хост сравнивает его с
+CPU-эталоном, подготовленным до замера. `elapsed_ns` включает инициализацию CUDA,
+запуск ядра и чтение результата, а не только время на GPU. `--device` задаёт индекс
 устройства (по умолчанию 0).
+
+В C++ API отрицательный `time_limit` даёт `error`, даже если `max_checks = 0`.
+При истёкшем дедлайне до запуска ядра результат — `time_limit`, `checks = 0`.
+Уже запущенное вычисление не прерывается.
 
 ```bash
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \

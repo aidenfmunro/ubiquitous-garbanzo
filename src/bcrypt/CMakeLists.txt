@@ -1,12 +1,8 @@
-find_path(XCRYPT_INCLUDE_DIR crypt.h REQUIRED)
-find_library(XCRYPT_LIBRARY crypt REQUIRED)
-
 add_library(pwbench_bcrypt bcrypt.impl.cpp)
 add_library(pwbench::bcrypt ALIAS pwbench_bcrypt)
-target_include_directories(pwbench_bcrypt PRIVATE "${XCRYPT_INCLUDE_DIR}")
 target_link_libraries(pwbench_bcrypt
     PUBLIC pwbench::core
-    PRIVATE "${XCRYPT_LIBRARY}" pwbench::options
+    PRIVATE pwbench::options
 )
 
 if(PWBENCH_ENABLE_CUDA)

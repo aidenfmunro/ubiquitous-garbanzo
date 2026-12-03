@@ -1,6 +1,7 @@
 #include "pwbench/modules/bcrypt.hpp"
 
 #include "pwbench/detail/bcrypt_fixture.hpp"
+#include "pwbench/detail/cpu_run_state.hpp"
 
 #ifdef PWBENCH_ENABLE_CUDA
 #include "pwbench/algorithms/bcrypt.impl.cuh"
@@ -11,7 +12,6 @@
 namespace pwbench {
 namespace {
 
-using Clock = std::chrono::steady_clock;
 constexpr std::string_view fixture = detail::bcrypt_password;
 
 std::vector<OptionSpec> options() {
@@ -25,36 +25,30 @@ PreparedExperiment prepare(const ExperimentRequest& request, Hash hash) {
         throw std::invalid_argument("the bcrypt fixture requires --password pwbench-bcrypt");
     }
     const auto cost = positive_parameter<unsigned>(request.parameters, "cost");
-    const auto setting = Bcrypt::make_setting(cost, &detail::bcrypt_salt);
-    const auto target = Bcrypt::hash(fixture, setting);
+    const auto setting = Bcrypt::make_setting(cost, detail::bcrypt_salt);
+    const auto target = Bcrypt::hash(fixture, detail::bcrypt_salt, cost);
 
     return {target, [hash, cost, setting, target](const RunLimits& limits) {
-                RunResult result;
-                if (limits.max_checks == 0) {
-                    result.reason = StopReason::check_limit;
-                    return result;
+                detail::CpuRunState state(limits);
+                if (!state.validate(1, 1) || state.should_stop()) {
+                    return state.finish(0);
                 }
-                if (limits.time_limit && *limits.time_limit <= std::chrono::nanoseconds::zero()) {
-                    result.reason = StopReason::time_limit;
-                    return result;
-                }
-                const auto start = Clock::now();
+                std::uint64_t checks = 0;
                 try {
-                    const auto digest = hash(cost, setting);
-                    result.checks = 1;
-                    if (digest == target) {
-                        result.reason = StopReason::found;
-                        result.candidate.emplace(fixture.begin(), fixture.end());
-                    } else {
-                        result.reason = StopReason::error;
-                        result.error = "bcrypt fixture checksum disagrees with libxcrypt";
+                    const auto digest = hash(cost, setting, [&] { return state.should_stop(); });
+                    if (digest) {
+                        ++checks;
+                        if (*digest != target) {
+                            throw std::runtime_error(
+                                "bcrypt fixture checksum disagrees with the prepared target");
+                        }
+                        state.record_match(
+                            {reinterpret_cast<const Byte*>(fixture.data()), fixture.size()});
                     }
-                } catch (const std::exception& error) {
-                    result.reason = StopReason::error;
-                    result.error = error.what();
+                } catch (...) {
+                    state.record_failure(std::current_exception());
                 }
-                result.elapsed = Clock::now() - start;
-                return result;
+                return state.finish(checks);
             }};
 }
 
@@ -75,9 +69,13 @@ int cuda_device(const Parameters& parameters) {
 void register_bcrypt(Registry& registry) {
     registry.add({"bcrypt", "fixture", Backend::cpu}, options(),
                  [](const ExperimentRequest& request) {
-                     return prepare(request, [](unsigned, const std::string& setting) {
-                         return Bcrypt::hash(fixture, setting);
-                     });
+                     return prepare(request,
+                                    [](unsigned cost, const std::string&,
+                                       const auto& should_stop) -> std::optional<std::string> {
+                                        if (should_stop())
+                                            return std::nullopt;
+                                        return Bcrypt::hash(fixture, detail::bcrypt_salt, cost);
+                                    });
                  });
 #ifdef PWBENCH_ENABLE_CUDA
     auto cuda_options = options();
@@ -85,9 +83,16 @@ void register_bcrypt(Registry& registry) {
     registry.add({"bcrypt", "fixture", Backend::cuda}, std::move(cuda_options),
                  [](const ExperimentRequest& request) {
                      const auto device = cuda_device(request.parameters);
-                     return prepare(request, [device](unsigned cost, const std::string& setting) {
-                         return setting + bcrypt_cuda_fixture_checksum(cost, device);
-                     });
+                     return prepare(
+                         request,
+                         [device](unsigned cost, const std::string& setting,
+                                  const auto& should_stop) -> std::optional<std::string> {
+                             const auto checksum =
+                                 bcrypt_cuda_fixture_checksum(cost, device, should_stop);
+                             if (!checksum)
+                                 return std::nullopt;
+                             return setting + *checksum;
+                         });
                  });
 #endif
 }
