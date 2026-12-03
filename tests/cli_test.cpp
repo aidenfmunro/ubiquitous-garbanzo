@@ -15,6 +15,8 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -156,6 +158,33 @@ TEST_F(Md5CliTest, ShowsHelpOnRequest) {
     EXPECT_NE(result.output.find("Usage: pwbench"), std::string::npos) << result.output;
 }
 
+TEST(CliMatrixTest, ListsEachSupportedCombinationExactlyOnce) {
+    TempDirectory directory;
+    const auto help = invoke(directory, {"--help"});
+    ASSERT_EQ(help.code, 0) << help.errors;
+    std::set<std::string> seen;
+    std::istringstream output(help.output);
+    for (std::string line; std::getline(output, line);) {
+        if (line.starts_with("  --algorithm ")) {
+            EXPECT_TRUE(seen.insert(line).second) << line;
+        }
+    }
+
+    std::set<std::string> expected;
+    for (const std::string_view algorithm :
+         {"md5", "sha256", "argon2id", "pbkdf2-sha256", "bcrypt"}) {
+        for (const std::string_view strategy : {"wordlist", "bruteforce"}) {
+            const auto prefix = "  --algorithm " + std::string(algorithm) + " --strategy " +
+                                std::string(strategy) + " --backend ";
+            expected.insert(prefix + "cpu");
+#ifdef PWBENCH_ENABLE_CUDA
+            expected.insert(prefix + "cuda");
+#endif
+        }
+    }
+    EXPECT_EQ(seen, expected);
+}
+
 TEST_F(Md5CliTest, ShowsHelpWithoutArguments) {
     const auto result = invoke(directory, {});
     EXPECT_EQ(result.code, 0) << result.errors;
@@ -226,9 +255,28 @@ TEST_F(BruteforceCliTest, ValidatesParametersAndShowsIndependentSchema) {
             "--length must be a nonnegative integer");
     expects(run({"--password", "x", "--alphabet", "ab", "--length", "2", "--wordlist", "unused"}),
             2, "unknown argument for selected combination: --wordlist");
-    const auto unsupported = invoke(directory, {"--algorithm", "sha256", "--strategy", "bruteforce",
-                                                "--backend", "cpu", "--password", "x"});
-    expects(unsupported, 2, "unsupported combination");
+}
+
+TEST(CliMatrixTest, ComposesStrategyAndAlgorithmOptionsBeforeDeviceAccess) {
+    TempDirectory directory;
+    const auto check = [&](std::string backend, std::string_view backend_option) {
+        const auto help = invoke(directory, {"--algorithm", "bcrypt", "--strategy", "bruteforce",
+                                             "--backend", backend, "--help"});
+        expects(help, 0, "--cost N");
+        EXPECT_NE(help.output.find("--alphabet BYTES"), std::string::npos);
+        EXPECT_NE(help.output.find(backend_option), std::string::npos);
+        EXPECT_EQ(help.output.find("--wordlist PATH"), std::string::npos);
+        EXPECT_EQ(help.output.find("target_hash:"), std::string::npos);
+        const auto invalid =
+            invoke(directory, {"--algorithm", "bcrypt", "--strategy", "bruteforce", "--backend",
+                               backend, "--password", "reference", "--alphabet", "ab", "--length",
+                               "1", "--cost", "32"});
+        expects(invalid, 2, "bcrypt cost must be an integer from 4 to 31");
+    };
+    check("cpu", "--threads N");
+#ifdef PWBENCH_ENABLE_CUDA
+    check("cuda", "--batch-size N");
+#endif
 }
 
 class Sha256CliTest : public ::testing::Test {
