@@ -7,6 +7,10 @@ namespace pwbench::app {
 
 Registry make_registry();
 
+#ifdef PWBENCH_ENABLE_CUDA
+void register_cuda_matrix(Registry& registry);
+#endif
+
 }
 
 #endif

@@ -6,31 +6,26 @@
 #include "pwbench/modules/md5.hpp"
 #include "pwbench/modules/pbkdf2_sha256.hpp"
 #include "pwbench/modules/sha256.hpp"
-#include "pwbench/modules/wordlist.hpp"
-
-#ifdef PWBENCH_ENABLE_CUDA
-#include "pwbench/modules/argon2id.cuh"
-#include "pwbench/modules/bcrypt.cuh"
-#include "pwbench/modules/md5.cuh"
-#include "pwbench/modules/pbkdf2_sha256.cuh"
-#include "pwbench/modules/sha256.cuh"
-#endif
+#include "registration_matrix.hpp"
 
 namespace pwbench::app {
 
 Registry make_registry() {
+    // clang-format off
+    using CpuModules = detail::ModuleList<
+        Md5Module,
+        Sha256Module,
+        Argon2idModule,
+        Pbkdf2Sha256Module,
+        BcryptModule
+    >;
+    // clang-format on
     Registry registry;
-    register_cpu<Md5Module, WordlistModule>(registry);
-    register_cpu<Sha256Module, WordlistModule>(registry);
-    register_cpu<Argon2idModule, WordlistModule>(registry);
-    register_cpu<Pbkdf2Sha256Module, WordlistModule>(registry);
-    register_cpu<BcryptModule, WordlistModule>(registry);
+    detail::register_matrix(
+        registry, CpuModules{},
+        []<class Algorithm, class Strategy>(Registry& r) { register_cpu<Algorithm, Strategy>(r); });
 #ifdef PWBENCH_ENABLE_CUDA
-    register_cuda<Md5CudaModule, WordlistModule>(registry);
-    register_cuda<Sha256CudaModule, WordlistModule>(registry);
-    register_cuda<Argon2idCudaModule, WordlistModule>(registry);
-    register_cuda<Pbkdf2Sha256CudaModule, WordlistModule>(registry);
-    register_cuda<BcryptCudaModule, WordlistModule>(registry);
+    register_cuda_matrix(registry);
 #endif
     return registry;
 }
