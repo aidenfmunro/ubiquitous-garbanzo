@@ -7,16 +7,6 @@
 #include <utility>
 
 namespace pwbench {
-namespace {
-
-std::uint64_t multiply(std::uint64_t left, std::uint64_t right) {
-    if (left > std::numeric_limits<std::uint64_t>::max() / right) {
-        throw std::invalid_argument("bruteforce candidate space exceeds UINT64_MAX");
-    }
-    return left * right;
-}
-
-}
 
 std::uint64_t BruteforceStrategy::candidate_count(const Candidate& alphabet, std::size_t length) {
     if (alphabet.empty()) {
@@ -32,16 +22,17 @@ std::uint64_t BruteforceStrategy::candidate_count(const Candidate& alphabet, std
     if (length > Candidate{}.max_size()) {
         throw std::invalid_argument("bruteforce length exceeds candidate capacity");
     }
+    const std::uint64_t base = alphabet.size();
+    if (base == 1) {
+        return 1;
+    }
+    const auto limit = std::numeric_limits<std::uint64_t>::max() / base;
     std::uint64_t count = 1;
-    std::uint64_t factor = alphabet.size();
-    while (length != 0) {
-        if ((length & 1) != 0) {
-            count = multiply(count, factor);
+    for (std::size_t i = 0; i < length; ++i) {
+        if (count > limit) {
+            throw std::invalid_argument("bruteforce candidate space exceeds UINT64_MAX");
         }
-        length >>= 1;
-        if (length != 0) {
-            factor = multiply(factor, factor);
-        }
+        count *= base;
     }
     return count;
 }
