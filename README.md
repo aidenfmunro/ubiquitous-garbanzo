@@ -18,3 +18,23 @@
 - CUDA Toolkit с поддержкой C++20
 - Совместимый хост-компилятор
 - Для запуска: видеокарта и драйвер NVIDIA
+
+## Сборка
+
+### CPU
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPWBENCH_ENABLE_CUDA=OFF
+cmake --build build --parallel
+```
+
+### CUDA
+
+`120` — архитектура RTX 5070. Для другой карты укажите её compute capability
+без точки.
+
+```sh
+cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release \
+  -DPWBENCH_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
+cmake --build build-cuda --parallel
+```
